@@ -169,6 +169,8 @@ class Flow(AbstractEvolution):
         x = cast(Array, x)
 
         # Compute output.
+        if u_ is None and self.system.n_inputs != 0:
+            u_ = jax.vmap(_ufun)(t)  # type: ignore[arg-type]
         y = jax.vmap(self.system.output)(x, u_, t)
 
         return x, y

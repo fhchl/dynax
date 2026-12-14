@@ -284,7 +284,7 @@ class AbstractControlAffine(AbstractSystem):
 
     def i(self, x: Array) -> Array:
         """The input-proportional part of the output equation."""
-        return jnp.array(0.0)
+        return jnp.zeros(jnp.shape(self.h(x)) + dim2shape(self.n_inputs))
 
     def vector_field(
         self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None

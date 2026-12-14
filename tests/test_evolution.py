@@ -4,7 +4,14 @@ import numpy as np
 import numpy.testing as npt
 from scipy.signal import dlsim, dlti
 
-from dynax import AbstractSystem, Flow, LinearSystem, Map
+from dynax import (
+    AbstractControlAffine,
+    AbstractSystem,
+    Flow,
+    LinearSystem,
+    Map,
+    spline_it,
+)
 from dynax.custom_types import Array, FloatScalarLike
 from dynax.example_models import SpringMassDamper
 from dynax.system import static_field
@@ -127,3 +134,34 @@ def test_constant_step_size_is_independent_of_time_offset():
     x, _ = model(t, u)
     x_shifted, _ = model(t + 10, u)
     npt.assert_allclose(x_shifted, x, atol=1e-8)
+
+
+def test_feedthrough_is_independent_of_input_type():
+    t = jnp.linspace(0, 1, 50)
+    u = jnp.sin(2 * np.pi * t)
+    sys = LinearSystem(
+        jnp.array([[-1.0]]), jnp.array([1.0]), jnp.array([[1.0]]), jnp.array([2.0])
+    )  # type: ignore[call-arg]
+    model = Flow(sys)
+    x, y = model(t, u)
+    npt.assert_allclose(y, x + 2 * u[:, None])
+    _, y_ucoeffs = model(t, ucoeffs=dfx.backward_hermite_coefficients(t, u))
+    npt.assert_allclose(y_ucoeffs, y, atol=1e-12)
+    _, y_ufun = model(t, ufun=spline_it(t, u))
+    npt.assert_allclose(y_ufun, y, atol=1e-12)
+
+
+def test_control_affine_output_shape_with_multiple_inputs():
+    class TwoInputs(AbstractControlAffine):
+        initial_state: Array = static_field(default_factory=lambda: jnp.zeros(1))
+        n_inputs: int | str = static_field(default=2)
+
+        def f(self, x: Array) -> Array:
+            return -x
+
+        def g(self, x: Array) -> Array:
+            return jnp.ones((1, 2))
+
+    t = jnp.linspace(0, 1, 10)
+    _, y = Flow(TwoInputs())(t, jnp.ones((10, 2)))
+    assert y.shape == (10, 1)
