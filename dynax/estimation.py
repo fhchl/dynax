@@ -229,7 +229,7 @@ def fit_least_squares(
             trajectories.
         sigma: The measurement standard deviation which is broadcasted
             against `y`. If `None`, it is assumed that the outputs have equal
-            signal-to-noise ratios.
+            signal-to-noise ratios. Constant outputs are not normalized.
         absolute_sigma: Whether `sigma` is used in an absolute sense and the estimated
             parameter covariance reflects these absolute values. Otherwise, only
             the relative magnitudes of the sigma values matter. See also
@@ -262,11 +262,11 @@ def fit_least_squares(
 
     if batched:
         # First axis holds experiments, second axis holds time.
-        std_y = np.std(y, axis=1, keepdims=True)
+        std_y = _nonzero_std(y, axis=1, keepdims=True)
         calc_coeffs = jax.vmap(dfx.backward_hermite_coefficients)
     else:
         # First axis holds time.
-        std_y = np.std(y, axis=0, keepdims=True)
+        std_y = _nonzero_std(y, axis=0, keepdims=True)
         calc_coeffs = dfx.backward_hermite_coefficients
 
     if sigma is None:
@@ -330,6 +330,14 @@ def fit_least_squares(
     res.nrmse = np.atleast_1d(nrmse(y, res.y_pred, axis))
 
     return res
+
+
+def _nonzero_std(x: ArrayLike, **kwargs: Any) -> np.ndarray:
+    """Compute standard deviation, but return 1 for signals constant up to round-off."""
+    x = np.asarray(x)
+    std = np.std(x, **kwargs)
+    eps = 10 * np.finfo(float).eps * np.max(np.abs(x), **kwargs)
+    return np.where(std > eps, std, 1.0)
 
 
 def _moving_window(a: Array, size: int, stride: int) -> Array:
@@ -446,7 +454,7 @@ def fit_multiple_shooting(
         np.concatenate((state_bounds[0], param_bounds[0])),
         np.concatenate((state_bounds[1], param_bounds[1])),
     )
-    std_y = np.std(y, axis=0)
+    std_y = _nonzero_std(y, axis=0)
 
     # Scale the continuity loss by the spread of the states of the initial model. This
     # must not depend on the parameters, else inflating the states reduces the loss.
@@ -456,7 +464,7 @@ def fit_multiple_shooting(
             t=t, ucoeffs=ucoeffs, initial_state=x0, throw=False
         )
     )(ts, ucoeffs, x0s_all)
-    std_x = np.std(xs_init, axis=(0, 1))
+    std_x = _nonzero_std(xs_init, axis=(0, 1))
 
     # See `fit_least_squares`.
     throw = kwargs.get("method") == "lm"
@@ -636,7 +644,7 @@ def fit_csd_matching(
         Suu = Suu[:, :, None] * np.eye(Suu.shape[1])
 
     s = 2 * np.pi * f * 1j
-    weight = 1 / np.std(Syu, axis=0)
+    weight = 1 / _nonzero_std(Syu, axis=0)
     init_params, bounds, unravel = ravel_and_bounds(sys)
 
     is_regularized = np.any(reg != 0)

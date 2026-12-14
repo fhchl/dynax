@@ -710,3 +710,25 @@ def test_multiple_shooting_cost_is_mean_squared_error(num_shots):
         gaps = res.x0s[1:] - xs[:-1, -1]
         cost += 0.5**2 * np.mean(gaps**2 / np.var(xs, axis=(0, 1)))
     npt.assert_allclose(res.cost, cost)
+
+
+@pytest.mark.parametrize("constant", [0.0, 0.1])
+@pytest.mark.parametrize("fit", [fit_least_squares, fit_multiple_shooting])
+def test_fit_with_constant_state(fit, constant):
+    class ConstantState(AbstractSystem):
+        a: float = field()
+        initial_state: Array = static_field(
+            default_factory=lambda: jnp.array([1.0, constant])
+        )
+        n_inputs: int | str = static_field(default=0)
+
+        def vector_field(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            return jnp.array([-self.a * x[0], 0.0])
+
+    t = jnp.linspace(0, 1, 100)
+    _, y = Flow(ConstantState(2.0))(t)
+    kwargs = {"num_shots": 3} if fit is fit_multiple_shooting else {}
+    res = fit(Flow(ConstantState(1.0)), t, y, **kwargs)
+    npt.assert_allclose(res.result.system.a, 2.0, rtol=1e-3)
