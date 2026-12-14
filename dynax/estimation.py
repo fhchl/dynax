@@ -28,32 +28,29 @@ from .util import broadcast_right, mse, nmse, nrmse, value_and_jacfwd
 
 
 def _get_bounds(module: eqx.Module) -> tuple[np.ndarray, np.ndarray]:
-    """Build flattened arrays of lower and upper parameter bounds."""
+    """Build flattened arrays of lower and upper parameter bounds.
+
+    The order of the bounds is the same as in `ravel_pytree(module)`.
+    """
     lower_bounds: list[float] = []
     upper_bounds: list[float] = []
     for field_ in fields(module):
-        name = field_.name
-        value = module.__dict__.get(name, None)
-        if value is None:
+        if field_.metadata.get("static", False):
             continue
-        elif field_.metadata.get("static", False):
-            continue
-        elif isinstance(value, eqx.Module):
-            lbs, ubs = _get_bounds(value)
-            lower_bounds.extend(lbs.tolist())
-            upper_bounds.extend(ubs.tolist())
-        elif constraint := field_.metadata.get("constrained", False):
-            assert isinstance(value, jax.Array)
-            _, (lb, ub) = constraint
-            size = np.asarray(value).size
-            lower_bounds.extend([lb] * size)
-            upper_bounds.extend([ub] * size)
-        elif isinstance(value, jax.Array):
-            size = np.asarray(value).size
-            lower_bounds.extend([-np.inf] * size)
-            upper_bounds.extend([np.inf] * size)
-        else:
-            continue
+        constraint = field_.metadata.get("constrained", False)
+        lb, ub = constraint[1] if constraint else (-np.inf, np.inf)
+        # Parameters and modules can be nested in containers, e.g. a list of layers.
+        for leaf in jtu.tree_leaves(
+            module.__dict__.get(field_.name, None),
+            is_leaf=lambda x: isinstance(x, eqx.Module),
+        ):
+            if isinstance(leaf, eqx.Module):
+                lbs, ubs = _get_bounds(leaf)
+                lower_bounds.extend(lbs.tolist())
+                upper_bounds.extend(ubs.tolist())
+            elif isinstance(leaf, jax.Array):
+                lower_bounds.extend([lb] * leaf.size)
+                upper_bounds.extend([ub] * leaf.size)
     return np.array(lower_bounds), np.array(upper_bounds)
 
 

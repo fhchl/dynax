@@ -19,9 +19,9 @@ from dynax import (
     transfer_function,
 )
 from dynax.custom_types import Array, FloatScalarLike
-from dynax.estimation import _compute_covariance, estimate_spectra
+from dynax.estimation import _compute_covariance, estimate_spectra, ravel_and_bounds
 from dynax.example_models import LotkaVolterra, NonlinearDrag, SpringMassDamper
-from dynax.system import static_field
+from dynax.system import boxed_field, static_field
 from dynax.util import multitone
 
 
@@ -558,3 +558,45 @@ def test_fit_with_arrays_in_static_fields():
     )
     res = fit_least_squares(init_model, t, y)
     npt.assert_allclose(res.x, [2 / 3, 4 / 3, 1.0, 1.0], rtol=1e-2)
+
+
+def test_bounds_of_nested_parameters():
+    class Gain(eqx.Module):
+        free: Array = field()
+        positive: Array = non_negative_field()
+
+    class Nested(eqx.Module):
+        params: dict
+        boxed: Array = boxed_field(-1.0, 2.0)
+        gains: tuple = ()
+
+    module = Nested(
+        params={"b": jnp.zeros(2), "a": [Gain(1.0, 2.0)]},
+        boxed=jnp.ones((2, 1)),
+        gains=(Gain(jnp.ones(2), 4.0), None),
+    )
+    params, (lower, upper), _ = ravel_and_bounds(module)
+    inf = np.inf
+    # order: a.free, a.positive, b, boxed, gains.free, gains.positive
+    npt.assert_array_equal(params, [1, 2, 0, 0, 1, 1, 1, 1, 4])
+    npt.assert_array_equal(lower, [-inf, 0, -inf, -inf, -1, -1, -inf, -inf, 0])
+    npt.assert_array_equal(upper, [inf, inf, inf, inf, 2, 2, inf, inf, inf])
+
+
+def test_fit_neural_network():
+    class NeuralODE(AbstractSystem):
+        net: eqx.nn.MLP
+        initial_state: Array = static_field(default_factory=lambda: jnp.ones(1))
+        n_inputs: int | str = static_field(default=0)
+
+        def vector_field(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            return self.net(x)
+
+    t = jnp.linspace(0, 1, 50)
+    y = jnp.exp(-2 * t)[:, None]
+    net = eqx.nn.MLP(1, 1, 4, 1, activation=jnp.tanh, key=jax.random.key(0))
+    res = fit_least_squares(Flow(NeuralODE(net)), t, y)
+    assert len(res.key_paths) == len(res.x)
+    assert res.nmse < 1e-4
