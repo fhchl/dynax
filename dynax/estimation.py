@@ -280,13 +280,18 @@ def fit_least_squares(
         cov_prior = None
         reg_term = None
 
+    # If the solver fails, e.g. by reaching `max_steps`, the solution is not finite and
+    # the optimizer retries with a smaller step. MINPACK can't do that.
+    throw = kwargs.get("method") == "lm"
+
     def residual_term(params_flat):
         model = unravel(params_flat)
+        # FIXME: ucoeffs not supported for Map
+        simulate = lambda t, ucoeffs: model(t=t, ucoeffs=ucoeffs, throw=throw)
         if batched:
             # this can use pmap, if batch size is smaller than CPU cores
-            model = jax.vmap(model)
-        # FIXME: ucoeffs not supported for Map
-        _, pred_y = model(t=t, ucoeffs=ucoeffs)
+            simulate = jax.vmap(simulate)
+        _, pred_y = simulate(t, ucoeffs)
         _check_output_shape(y, pred_y)
         res = (y - pred_y) * weight
         return res.reshape(-1)
@@ -423,11 +428,17 @@ def fit_multiple_shooting(
     )
     std_y = np.std(y, axis=0)
 
+    # See `fit_least_squares`.
+    throw = kwargs.get("method") == "lm"
+
     def residuals(params):
         x0s, model_params = unravel_params(params)
         model = unravel_model(model_params)
         x0s = jnp.concatenate((model.system.initial_state[None], x0s), axis=0)
-        xs_pred, ys_pred = jax.vmap(model)(t=ts, ucoeffs=ucoeffs, initial_state=x0s)
+        simulate = lambda t, ucoeffs, x0: model(
+            t=t, ucoeffs=ucoeffs, initial_state=x0, throw=throw
+        )
+        xs_pred, ys_pred = jax.vmap(simulate)(ts, ucoeffs, x0s)
         # output residual
         _check_output_shape(ys, ys_pred)
         res_y = ((ys - ys_pred) / std_y).reshape(-1)

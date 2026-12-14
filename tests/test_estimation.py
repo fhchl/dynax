@@ -615,3 +615,24 @@ def test_batched_error_metrics():
     npt.assert_allclose(res.mse, mse)
     npt.assert_allclose(res.nmse, mse / np.mean(ys**2, axis=(0, 1)))
     npt.assert_allclose(res.nrmse, np.sqrt(res.nmse))
+
+
+@pytest.mark.parametrize("fit", [fit_least_squares, fit_multiple_shooting])
+def test_fit_recovers_from_solver_failure(fit):
+    class Decay(AbstractSystem):
+        a: float = field()
+        initial_state: Array = static_field(default_factory=lambda: jnp.ones(1))
+        n_inputs: int | str = static_field(default=0)
+
+        def vector_field(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            return -jnp.exp(20 * self.a - 26) * x
+
+    t = jnp.linspace(0, 1, 20)
+    stepsize_controller = PIDController(rtol=1e-6, atol=1e-8)
+    _, y = Flow(Decay(1.3), stepsize_controller=stepsize_controller)(t)
+    # The first trial step makes the system so stiff that `max_steps` is reached.
+    init_model = Flow(Decay(1.0), stepsize_controller=stepsize_controller)
+    res = fit(init_model, t, y)
+    npt.assert_allclose(res.result.system.a, 1.3, rtol=1e-3)
