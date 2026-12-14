@@ -399,3 +399,22 @@ def test_covariance_of_badly_scaled_parameters():
     pcov = _compute_covariance(jac, 1.0, absolute_sigma=True)
     pcov_scaled = _compute_covariance(jac * scale, 1.0, absolute_sigma=True)
     npt.assert_allclose(pcov_scaled, pcov / np.outer(scale, scale))
+
+
+def test_fit_multiple_shooting_time_varying():
+    class TimeVarying(AbstractSystem):
+        a: float = field()
+        initial_state: Array = static_field(default_factory=lambda: jnp.ones(1))
+        n_inputs: int | str = static_field(default=0)
+
+        def vector_field(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            return -self.a * x + jnp.sin(t)
+
+    t = jnp.linspace(0, 5, 199)
+    _, y = Flow(TimeVarying(1.0))(t)
+    res = fit_multiple_shooting(
+        Flow(TimeVarying(1.5)), t, y, num_shots=3, continuity_penalty=1
+    )
+    npt.assert_allclose(res.result.system.a, 1.0, rtol=1e-3)

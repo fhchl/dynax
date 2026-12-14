@@ -403,7 +403,8 @@ def fit_multiple_shooting(
         compute_coeffs = lambda t, u: jnp.stack(dfx.backward_hermite_coefficients(t, u))
         ucoeffs = jax.vmap(compute_coeffs)(ts, us)
 
-    # Each segment's time starts at 0.
+    # Times relative to the start of each segment. Only returned for convenience, the
+    # segments are simulated at their true times as the system may be time-varying.
     ts0 = ts - ts[:, :1]
 
     # Prepare optimization.
@@ -424,7 +425,7 @@ def fit_multiple_shooting(
         x0s, model_params = unravel_params(params)
         model = unravel_model(model_params)
         x0s = jnp.concatenate((model.system.initial_state[None], x0s), axis=0)
-        xs_pred, ys_pred = jax.vmap(model)(t=ts0, ucoeffs=ucoeffs, initial_state=x0s)
+        xs_pred, ys_pred = jax.vmap(model)(t=ts, ucoeffs=ucoeffs, initial_state=x0s)
         # output residual
         _check_output_shape(ys, ys_pred)
         res_y = ((ys - ys_pred) / std_y).reshape(-1)
