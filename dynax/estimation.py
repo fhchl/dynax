@@ -71,16 +71,21 @@ def _compute_covariance(
     """Compute covariance matrix from least-squares result."""
     rsize, xsize = jac.shape
     rtol = np.finfo(float).eps * max(rsize, xsize)
-    hess = jac.T @ jac
+    hess = np.asarray(jac.T @ jac)
     if cov_prior is not None:
-        # pcov = inv(JJ^T + Σₚ⁻¹)
-        hess += np.linalg.inv(cov_prior)
-    pcov = cast(np.ndarray, pinvh(hess, rtol=rtol))
+        # pcov = inv(J^T J + Σₚ⁻¹)
+        hess = hess + np.linalg.inv(cov_prior)
+    # Normalize to unit diagonal, so that the cutoff of the pseudo-inverse does not
+    # depend on the units of the parameters.
+    scale = np.sqrt(np.diag(hess))
+    scale = np.where(scale > 0, scale, 1)
+    scale = np.outer(scale, scale)
+    pcov = cast(np.ndarray, pinvh(hess / scale, rtol=rtol)) / scale
 
     warn_cov = False
     if not absolute_sigma:
         if rsize > xsize:
-            s_sq = cost / (rsize - xsize)
+            s_sq = 2 * cost / (rsize - xsize)  # cost is half the sum of squares
             pcov = pcov * s_sq
         else:
             warn_cov = True
@@ -147,14 +152,16 @@ def _least_squares(
     )
 
     if x_scale:
-        # Unscale parameters
+        # Unscale parameters and Jacobian
         res.x = res.x * norm  # type: ignore[unbound]
+        res.jac = res.jac / norm  # type: ignore[unbound]
 
     if verbose_mse:
         # Rescale to Least Squares cost
         mse_scaling = np.sqrt(2 / res.fun.size)
         res.fun = res.fun / mse_scaling
         res.jac = res.jac / mse_scaling
+        res.cost = res.cost / mse_scaling**2
 
     if reg_term is not None:
         # Remove regularization from residuals and Jacobian and cost
@@ -270,7 +277,7 @@ def fit_least_squares(
 
     is_regularized = np.any(reg_val != 0)
     if is_regularized:
-        cov_prior = np.diag(1 / reg_val * np.ones(len(init_params)))
+        cov_prior = np.diag(1 / reg_val**2 * np.ones(len(init_params)))
         reg_term = lambda params: reg_val * (params - param_bias)
     else:
         cov_prior = None
@@ -577,7 +584,7 @@ def fit_csd_matching(
 
     is_regularized = np.any(reg != 0)
     if is_regularized:
-        cov_prior = np.diag(1 / reg * np.ones(len(init_params)))
+        cov_prior = np.diag(1 / reg**2 * np.ones(len(init_params)))
         reg_term = lambda params: params * reg
     else:
         cov_prior = None

@@ -5,6 +5,7 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 from diffrax import Kvaerno5, PIDController
+from scipy.optimize import curve_fit
 
 from dynax import (
     AbstractSystem,
@@ -17,7 +18,7 @@ from dynax import (
     transfer_function,
 )
 from dynax.custom_types import Array, FloatScalarLike
-from dynax.estimation import estimate_spectra
+from dynax.estimation import _compute_covariance, estimate_spectra
 from dynax.example_models import LotkaVolterra, NonlinearDrag, SpringMassDamper
 from dynax.system import static_field
 from dynax.util import multitone
@@ -333,3 +334,68 @@ def test_fit_raises_on_output_shape_mismatch(fit):
     _, y = model(t, u)  # has shape (50, 1)
     with pytest.raises(ValueError, match="model output has shape"):
         fit(model, t, y[:, 0], u)
+
+
+@pytest.mark.parametrize("absolute_sigma", [True, False])
+@pytest.mark.parametrize("verbose_mse", [True, False])
+@pytest.mark.parametrize("x_scale", [True, False])
+def test_covariance_matches_scipy(absolute_sigma, verbose_mse, x_scale):
+    rng = np.random.default_rng(0)
+    t = np.linspace(0, 5, 200)
+    u = rng.normal(size=len(t))
+    _, y = Flow(SpringMassDamper(1.0, 2.0, 30.0))(t, u)
+    sigma = 0.01
+    y = np.asarray(y) + sigma * rng.normal(size=y.shape)
+    p0 = (1.5, 1.0, 20.0)
+
+    @jax.jit
+    def simulate(m, r, k):
+        return Flow(SpringMassDamper(m, r, k))(t, u)[1].reshape(-1)
+
+    _, pcov = curve_fit(
+        lambda _, *p: np.asarray(simulate(*p)),
+        t,
+        y.reshape(-1),
+        p0,
+        sigma=np.full(y.size, sigma),
+        absolute_sigma=absolute_sigma,
+    )
+    res = fit_least_squares(
+        Flow(SpringMassDamper(*p0)),
+        t,
+        y,
+        u,
+        sigma=sigma,
+        absolute_sigma=absolute_sigma,
+        verbose_mse=verbose_mse,
+        x_scale=x_scale,
+    )
+    npt.assert_allclose(res.pcov, pcov, rtol=1e-2)
+    npt.assert_allclose(res.cost, np.sum(res.fun**2) / 2)
+
+
+def test_covariance_with_dominating_prior():
+    t = np.linspace(0, 1, 50)
+    u = np.sin(t)
+    model = Flow(SpringMassDamper(1.0, 2.0, 30.0))
+    _, y = model(t, u)
+    reg_val = 10.0
+    res = fit_least_squares(
+        model,
+        t,
+        y,
+        u,
+        sigma=1e6,
+        absolute_sigma=True,
+        reg_val=reg_val,
+        reg_bias="initial",
+    )
+    npt.assert_allclose(res.pcov, np.eye(3) / reg_val**2, atol=1e-8)
+
+
+def test_covariance_of_badly_scaled_parameters():
+    jac = np.random.default_rng(0).normal(size=(100, 2))
+    scale = np.array([1.0, 1e-9])
+    pcov = _compute_covariance(jac, 1.0, absolute_sigma=True)
+    pcov_scaled = _compute_covariance(jac * scale, 1.0, absolute_sigma=True)
+    npt.assert_allclose(pcov_scaled, pcov / np.outer(scale, scale))
