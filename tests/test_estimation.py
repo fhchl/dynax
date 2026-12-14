@@ -600,3 +600,18 @@ def test_fit_neural_network():
     res = fit_least_squares(Flow(NeuralODE(net)), t, y)
     assert len(res.key_paths) == len(res.x)
     assert res.nmse < 1e-4
+
+
+def test_batched_error_metrics():
+    t = jnp.linspace(0, 1, 50)
+    ts = jnp.stack((t, t, t))
+    us = jnp.stack((jnp.sin(t), jnp.cos(t), t))
+    model = Flow(SpringMassDamper(1.0, 2.0, 3.0))
+    _, ys = jax.vmap(model)(ts, us)
+    ys = ys + 0.1 * np.random.default_rng(0).normal(size=ys.shape)
+    res = fit_least_squares(model, ts, ys, us, batched=True)
+    mse = np.mean((ys - res.y_pred) ** 2, axis=(0, 1))
+    assert mse.shape == (2,)
+    npt.assert_allclose(res.mse, mse)
+    npt.assert_allclose(res.nmse, mse / np.mean(ys**2, axis=(0, 1)))
+    npt.assert_allclose(res.nrmse, np.sqrt(res.nmse))

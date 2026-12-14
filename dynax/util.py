@@ -45,19 +45,25 @@ def value_and_jacrev(fun: Callable, x: Array) -> tuple[Array, Array]:
     return y, jac
 
 
-def mse(target: ArrayLike, prediction: ArrayLike, axis: int = 0) -> Scalar:
+def mse(
+    target: ArrayLike, prediction: ArrayLike, axis: int | tuple[int, ...] = 0
+) -> Scalar:
     """Compute mean-squared error."""
     target = jnp.asarray(target)
     prediction = jnp.asarray(prediction)
     return jnp.mean(jnp.abs(target - prediction) ** 2, axis=axis)
 
 
-def nmse(target: ArrayLike, prediction: ArrayLike, axis: int = 0) -> Scalar:
+def nmse(
+    target: ArrayLike, prediction: ArrayLike, axis: int | tuple[int, ...] = 0
+) -> Scalar:
     """Compute normalized mean-squared error."""
     return mse(target, prediction, axis) / jnp.mean(jnp.abs(target) ** 2, axis=axis)
 
 
-def nrmse(target: ArrayLike, prediction: ArrayLike, axis: int = 0) -> Scalar:
+def nrmse(
+    target: ArrayLike, prediction: ArrayLike, axis: int | tuple[int, ...] = 0
+) -> Scalar:
     """Compute normalized root mean-squared error."""
     return jnp.sqrt(nmse(target, prediction, axis))
 

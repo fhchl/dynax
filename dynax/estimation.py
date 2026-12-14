@@ -235,9 +235,11 @@ def fit_least_squares(
         - `y_pred`: Predicted outputs.
         - `key_paths`: Paths to free parameters of the model, see
           :py:func:`jax.tree_util.tree_flatten_with_path`.
-        - `mse`: Mean-squared error.
-        - `nmse`: Normalized mean-squared error.
-        - `nrmse`: Normalized root mean-squared error.
+        - `mse`: Mean-squared error of each output.
+        - `nmse`: Normalized mean-squared error of each output.
+        - `nrmse`: Normalized root mean-squared error of each output.
+
+        If `batched`, the errors are computed over all trajectories.
 
     """
     t = jnp.asarray(t)
@@ -302,9 +304,10 @@ def fit_least_squares(
     res.pcov = _compute_covariance(res.jac, res.cost, absolute_sigma, cov_prior)
     res.y_pred = y - res.fun.reshape(y.shape) / weight
     res.key_paths = _key_paths(model, root=model.__class__.__name__)
-    res.mse = np.atleast_1d(mse(y, res.y_pred))
-    res.nmse = np.atleast_1d(nmse(y, res.y_pred))
-    res.nrmse = np.atleast_1d(nrmse(y, res.y_pred))
+    axis = (0, 1) if batched else 0
+    res.mse = np.atleast_1d(mse(y, res.y_pred, axis))
+    res.nmse = np.atleast_1d(nmse(y, res.y_pred, axis))
+    res.nrmse = np.atleast_1d(nrmse(y, res.y_pred, axis))
 
     return res
 
