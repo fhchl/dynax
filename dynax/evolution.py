@@ -149,7 +149,9 @@ class Flow(AbstractEvolution):
             max_steps=50 * len(t),  # completely arbitrary number of steps
             adjoint=DirectAdjoint(),
             dt0=(
-                t[1] if isinstance(self.stepsize_controller, ConstantStepSize) else None
+                t[1] - t[0]
+                if isinstance(self.stepsize_controller, ConstantStepSize)
+                else None
             ),
         )
         diffeqsolve_default_options |= diffeqsolve_kwargs

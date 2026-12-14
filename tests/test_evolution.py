@@ -6,6 +6,7 @@ from scipy.signal import dlsim, dlti
 
 from dynax import AbstractSystem, Flow, LinearSystem, Map
 from dynax.custom_types import Array, FloatScalarLike
+from dynax.example_models import SpringMassDamper
 from dynax.system import static_field
 
 
@@ -117,3 +118,12 @@ def test_initial_state():
     t = jnp.arange(5)
     u = jnp.zeros(5)
     x, y = Flow(Sys())(t, u)
+
+
+def test_constant_step_size_is_independent_of_time_offset():
+    t = jnp.linspace(0, 5, 200)
+    u = jnp.sin(t)
+    model = Flow(SpringMassDamper(1.0, 2.0, 30.0))
+    x, _ = model(t, u)
+    x_shifted, _ = model(t + 10, u)
+    npt.assert_allclose(x_shifted, x, atol=1e-8)
