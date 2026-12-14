@@ -34,8 +34,16 @@ def _to_static_array(x: T) -> np.ndarray | T:
         return x
 
 
+def _to_trainable_array(x: Any) -> Array:
+    """Convert to array. Integers become floats, as they can't be optimized."""
+    x = jnp.asarray(x)
+    return x if jnp.issubdtype(x.dtype, jnp.inexact) else x.astype(float)
+
+
 def field(**kwargs: Any) -> Any:
     """Mark an attribute value as trainable and unconstrained.
+
+    Integer values are converted to floats.
 
     Args:
         **kwargs: Keyword arguments passed to :py:func:`dataclasses.field`.
@@ -46,7 +54,7 @@ def field(**kwargs: Any) -> Any:
     except KeyError:
         metadata = kwargs["metadata"] = {}
     metadata["constrained"] = False
-    return eqx.field(converter=jnp.asarray, **kwargs)
+    return eqx.field(converter=_to_trainable_array, **kwargs)
 
 
 def static_field(**kwargs: Any) -> Any:
@@ -316,13 +324,13 @@ class LinearSystem(AbstractControlAffine):
 
     """
 
-    A: Array
+    A: Array = field()
     """State matrix."""
-    B: Array
+    B: Array = field()
     """Input matrix."""
-    C: Array
+    C: Array = field()
     """Output matrix."""
-    D: Array
+    D: Array = field()
     """Feedthrough matrix."""
 
     initial_state: Array = static_field(default=None)

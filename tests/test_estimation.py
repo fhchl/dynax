@@ -14,6 +14,7 @@ from dynax import (
     fit_least_squares,
     fit_multiple_shooting,
     Flow,
+    LinearSystem,
     non_negative_field,
     transfer_function,
 )
@@ -418,3 +419,22 @@ def test_fit_multiple_shooting_time_varying():
         Flow(TimeVarying(1.5)), t, y, num_shots=3, continuity_penalty=1
     )
     npt.assert_allclose(res.result.system.a, 1.0, rtol=1e-3)
+
+
+@pytest.mark.parametrize("init", [(1, 1.0, 20.0), (1, 1, 20)])
+def test_fit_integer_parameters(init):
+    t = jnp.linspace(0, 5, 200)
+    u = jnp.sin(t) + jnp.sin(7 * t)
+    _, y = Flow(SpringMassDamper(1.6, 2.0, 30.0))(t, u)
+    res = fit_least_squares(Flow(SpringMassDamper(*init)), t, y, u)
+    npt.assert_allclose(res.x, [1.6, 2.0, 30.0], rtol=1e-3)
+
+
+def test_fit_linear_system_with_integer_matrices():
+    t = jnp.linspace(0, 5, 200)
+    u = jnp.sin(t)
+    B, C, D = jnp.array([1]), jnp.array([[1]]), jnp.array([0])
+    _, y = Flow(LinearSystem(jnp.array([[-1.5]]), B, C, D))(t, u)  # type: ignore[call-arg]
+    init_model = Flow(LinearSystem(jnp.array([[-1]]), B, C, D))  # type: ignore[call-arg]
+    res = fit_least_squares(init_model, t, y, u)
+    npt.assert_allclose(res.result.system.A, [[-1.5]], rtol=1e-3)
