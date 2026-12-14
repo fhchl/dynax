@@ -9,6 +9,7 @@ from scipy.optimize import curve_fit
 
 from dynax import (
     AbstractSystem,
+    estimation,
     field,
     fit_csd_matching,
     fit_least_squares,
@@ -19,7 +20,12 @@ from dynax import (
     transfer_function,
 )
 from dynax.custom_types import Array, FloatScalarLike
-from dynax.estimation import _compute_covariance, estimate_spectra, ravel_and_bounds
+from dynax.estimation import (
+    _compute_covariance,
+    _least_squares,
+    estimate_spectra,
+    ravel_and_bounds,
+)
 from dynax.example_models import LotkaVolterra, NonlinearDrag, SpringMassDamper
 from dynax.system import boxed_field, static_field
 from dynax.util import multitone
@@ -653,3 +659,35 @@ def test_covariance_of_unidentifiable_parameters():
     with pytest.warns(UserWarning):
         pcov = _compute_covariance(jac, 0.0, absolute_sigma=False)
     assert not np.isnan(pcov).any()
+
+
+def test_continuity_loss_does_not_depend_on_spread_of_states(monkeypatch):
+    captured = {}
+
+    def capture(fun, init_params, *args, **kwargs):
+        captured.update(fun=fun, init_params=init_params)
+        return _least_squares(fun, init_params, *args, **kwargs)
+
+    monkeypatch.setattr(estimation, "_least_squares", capture)
+    t = jnp.linspace(0, 1, 51)
+    u = jnp.sin(5 * t)
+    model = Flow(SpringMassDamper(1.0, 2.0, 3.0))
+    _, y = model(t, u)
+    fit_multiple_shooting(model, t, y, u, num_shots=2, max_nfev=1)
+    # The system is linear, so the residuals must be linear in the segment states.
+    fun, params = captured["fun"], captured["init_params"]
+    step = jnp.zeros_like(params).at[0].set(1.0)
+    res, res1, res2 = (fun(params + i * step) for i in range(3))
+    npt.assert_allclose(res2 - res, 2 * (res1 - res), atol=1e-10)
+
+
+def test_fit_multiple_shooting_with_unstable_initial_model():
+    t = jnp.linspace(0, 20, 201)
+    u = jnp.sin(t) + jnp.sin(3 * t)
+    true_model = Flow(SpringMassDamper(1.0, 2.0, 3.0))
+    _, y = true_model(t, u)
+    init_model = Flow(SpringMassDamper(1.0, -3.0, 1.0))
+    _, y_init = init_model(t, u)
+    assert jnp.max(jnp.abs(y_init)) > 1e10
+    res = fit_multiple_shooting(init_model, t, y, u, num_shots=10, continuity_penalty=1)
+    npt.assert_allclose(res.x[-3:], [1.0, 2.0, 3.0], rtol=1e-3)

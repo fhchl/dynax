@@ -364,7 +364,8 @@ def fit_multiple_shooting(
             Neighboring segments share one sample. If the length of the signals minus
             one is not divisible by `num_shots`, the last few samples are ignored.
         continuity_penalty: Weights the penalty for discontinuities of the solution
-            along shooting segment boundaries.
+            along shooting segment boundaries. Discontinuities are measured relative to
+            the standard deviation of the states of the initial model.
         kwargs: Optional parameters for :py:func:`scipy.optimize.least_squares`.
 
     Returns:
@@ -415,6 +416,8 @@ def fit_multiple_shooting(
     # Divide signals into segments.
     ts = _moving_window(t, num_samples_per_segment, num_samples_per_segment - 1)
     ys = _moving_window(y, num_samples_per_segment, num_samples_per_segment - 1)
+    # Don't start from states simulated with the initial model: without discontinuities
+    # the optimizer tends to end up in the same local minima as single shooting.
     x0s = np.zeros((num_shots - 1, n_states))
 
     ucoeffs = None
@@ -443,6 +446,16 @@ def fit_multiple_shooting(
     )
     std_y = np.std(y, axis=0)
 
+    # Scale the continuity loss by the spread of the states of the initial model. This
+    # must not depend on the parameters, else inflating the states reduces the loss.
+    x0s_all = jnp.concatenate((jnp.asarray(model.system.initial_state)[None], x0s))
+    xs_init, _ = jax.vmap(
+        lambda t, ucoeffs, x0: cast(Any, model)(
+            t=t, ucoeffs=ucoeffs, initial_state=x0, throw=False
+        )
+    )(ts, ucoeffs, x0s_all)
+    std_x = np.std(xs_init, axis=(0, 1))
+
     # See `fit_least_squares`.
     throw = kwargs.get("method") == "lm"
 
@@ -459,7 +472,6 @@ def fit_multiple_shooting(
         res_y = ((ys - ys_pred) / std_y).reshape(-1)
         res_y = res_y / np.sqrt(len(res_y))
         # continuity residual
-        std_x = jnp.std(xs_pred, axis=(0, 1))
         res_x0 = ((x0s[1:] - xs_pred[:-1, -1]) / std_x).reshape(-1)
         res_x0 = res_x0 / np.sqrt(len(res_x0))
         return jnp.concatenate((res_y, continuity_penalty * res_x0))
