@@ -36,8 +36,8 @@ def _get_bounds(module: eqx.Module) -> tuple[np.ndarray, np.ndarray]:
         value = module.__dict__.get(name, None)
         if value is None:
             continue
-        # elif field_.metadata.get("static", False):
-        #     continue
+        elif field_.metadata.get("static", False):
+            continue
         elif isinstance(value, eqx.Module):
             lbs, ubs = _get_bounds(value)
             lower_bounds.extend(lbs.tolist())

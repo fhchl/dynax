@@ -542,3 +542,19 @@ def test_fit_multiple_shooting_raises_on_invalid_num_shots(num_shots):
     _, y = model(t)
     with pytest.raises(ValueError, match="num_shots must be"):
         fit_multiple_shooting(model, t, y, num_shots=num_shots)
+
+
+def test_fit_with_arrays_in_static_fields():
+    t = jnp.linspace(0, 1, 50)
+    controller = PIDController(rtol=1e-5, atol=1e-7, step_ts=jnp.array([0.25, 0.5]))
+    true_model = Flow(
+        LotkaVolterra(alpha=2 / 3, beta=4 / 3, gamma=1.0, delta=1.0),
+        stepsize_controller=controller,
+    )
+    _, y = true_model(t)
+    init_model = Flow(
+        LotkaVolterra(alpha=1.0, beta=1.0, gamma=1.5, delta=2.0),
+        stepsize_controller=controller,
+    )
+    res = fit_least_squares(init_model, t, y)
+    npt.assert_allclose(res.x, [2 / 3, 4 / 3, 1.0, 1.0], rtol=1e-2)
