@@ -491,14 +491,16 @@ def estimate_spectra(
     """Estimate cross- and autospectral densities using Welch's method.
 
     Args:
-        u: Input signal.
-        y: Output signal.
+        u: Input signal with time along the first axis.
+        y: Output signal with time along the first axis.
         sr: Sampling rate.
         with_dc: Whether or not to include zero frequency term.
         kwargs: Passed to `scipy.signal.csd`.
 
     Returns:
-        Tuple `(f, S_yu, S_uu)` of frequencies, cross- and autospectral densities.
+        Tuple `(f, S_yu, S_uu)` of frequencies, cross- and autospectral densities. If
+        `u` has a second axis of size `n_inputs`, `S_uu` is the spectral density matrix
+        with shape `(len(f), n_inputs, n_inputs)`.
 
     """
     u_ = np.asarray(u)
@@ -512,13 +514,16 @@ def estimate_spectra(
     if y_.ndim == 1:
         y_ = y_[:, None]
     f, Syu = sig.csd(u_[:, None, :], y_[:, :, None], fs=sr, **kwargs, axis=0)
-    _, Suu = sig.welch(u, fs=sr, **kwargs, axis=0)
+    if len(u_shape) == 1:
+        _, Suu = sig.welch(u, fs=sr, **kwargs, axis=0)
+    else:
+        # Inputs can be correlated, so we need the full spectral density matrix.
+        _, Suu = sig.csd(u_[:, None, :], u_[:, :, None], fs=sr, **kwargs, axis=0)
     Syu = cast(np.ndarray, Syu)
     Suu = cast(np.ndarray, Suu)
 
     # Reshape back with dimensions of arguments
     Syu = Syu.reshape((Syu.shape[0],) + y_shape[1:] + u_shape[1:])
-    Suu = Suu.reshape((Suu.shape[0],) + u_shape[1:])
 
     if not with_dc:
         # remove dc term
@@ -547,7 +552,9 @@ def fit_csd_matching(
         sys: Concrete dynamical system.
         f: Frequencies.
         Syu: Cross-spectral density.
-        Suu: Auto-spectral density.
+        Suu: Auto-spectral density. For systems with several inputs, the spectral
+            density matrix of shape `(len(f), n_inputs, n_inputs)`, or just its diagonal
+            of shape `(len(f), n_inputs)` if the inputs are uncorrelated.
         reg: Weight of the :math:`L_2` regularization.
         x_scale: Whether parameters are scaled by the initial values.
         verbose_mse: Whether the cost is scaled to the mean-squared error during logging
@@ -579,6 +586,9 @@ def fit_csd_matching(
     Syu = np.asarray(Syu)
     Suu = np.asarray(Suu)
 
+    if Suu.ndim == 2:
+        Suu = Suu[:, :, None] * np.eye(Suu.shape[1])
+
     s = 2 * np.pi * f * 1j
     weight = 1 / np.std(Syu, axis=0)
     init_params, bounds, unravel = ravel_and_bounds(sys)
@@ -595,7 +605,10 @@ def fit_csd_matching(
         sys = unravel(params)
         H = transfer_function(sys, **linearize_kwargs)
         Gyu_pred = jax.vmap(H)(s)
-        Syu_pred = Gyu_pred * broadcast_right(Suu, Gyu_pred)
+        if Suu.ndim == 1:
+            Syu_pred = Gyu_pred * broadcast_right(Suu, Gyu_pred)
+        else:
+            Syu_pred = jnp.einsum("f...i,fij->f...j", Gyu_pred, Suu)
         r = (Syu - Syu_pred) * weight
         r = jnp.concatenate((jnp.real(r), jnp.imag(r)))
         return r.reshape(-1)

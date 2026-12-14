@@ -438,3 +438,57 @@ def test_fit_linear_system_with_integer_matrices():
     init_model = Flow(LinearSystem(jnp.array([[-1]]), B, C, D))  # type: ignore[call-arg]
     res = fit_least_squares(init_model, t, y, u)
     npt.assert_allclose(res.result.system.A, [[-1.5]], rtol=1e-3)
+
+
+@pytest.mark.parametrize("correlated", [True, False])
+@pytest.mark.parametrize("n_outputs", ["scalar", 1, 2])
+def test_csd_matching_multiple_inputs(correlated, n_outputs):
+    class TwoInputs(AbstractSystem):
+        a: float = field()
+        b: float = field()
+        initial_state: Array = static_field(default_factory=lambda: jnp.zeros(2))
+        n_inputs: int | str = static_field(default=2)
+
+        def vector_field(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            assert u is not None
+            return jnp.array(
+                [-self.a * x[0] + u[0] + 0.5 * u[1], -self.b * x[1] + u[1]]
+            )
+
+        def output(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            if n_outputs == "scalar":
+                return x[0] + x[1]
+            elif n_outputs == 1:
+                return x[:1] + x[1:]
+            return x
+
+    # Periodic signals without leakage
+    nperseg, sr = 1024, 50
+    rng = np.random.default_rng(0)
+    u = rng.normal(size=(nperseg, 2)) * [1, 5]
+    if correlated:
+        u[:, 0] += u[:, 1]
+    u = np.tile(u, (4, 1))
+    t = np.arange(len(u)) / sr
+    _, y = Flow(TwoInputs(2.0, 3.0))(t, u)
+    f, Syu, Suu = estimate_spectra(
+        u[nperseg:], y[nperseg:], sr, nperseg=nperseg, window="boxcar", noverlap=0
+    )
+    assert Suu.shape == (len(f), 2, 2)
+    npt.assert_allclose(Suu, np.conj(np.swapaxes(Suu, 1, 2)), atol=1e-12)
+    res = fit_csd_matching(TwoInputs(1.0, 1.0), f, Syu, Suu)
+    npt.assert_allclose(res.x, [2.0, 3.0], rtol=2e-2)
+
+
+def test_csd_matching_accepts_diagonal_of_uncorrelated_inputs():
+    A, B = jnp.diag(jnp.array([-2.0, -3.0])), jnp.eye(2)
+    sys = LinearSystem(A, B, jnp.ones((1, 2)), jnp.zeros((1, 2)))  # type: ignore[call-arg]
+    f = np.linspace(0.1, 5, 50)
+    Suu = np.stack((np.ones(50), np.full(50, 25.0)), axis=1)
+    Syu = jax.vmap(transfer_function(sys))(2j * np.pi * f) * Suu[:, None, :]
+    res = fit_csd_matching(sys, f, Syu, Suu, max_nfev=1)
+    npt.assert_allclose(res.fun, 0, atol=1e-12)
