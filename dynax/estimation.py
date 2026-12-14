@@ -165,6 +165,14 @@ def _least_squares(
     return res
 
 
+def _check_output_shape(y: Array, pred_y: Array) -> None:
+    """Raise if shapes differ, as residuals would otherwise broadcast silently."""
+    if y.shape != pred_y.shape:
+        raise ValueError(
+            f"y has shape {y.shape}, but the model output has shape {pred_y.shape}."
+        )
+
+
 def ravel_and_bounds(pytree):
     params, static = eqx.partition(pytree, lambda x: isinstance(x, jax.Array))
     params_flat, _unravel = ravel_pytree(params)
@@ -275,6 +283,7 @@ def fit_least_squares(
             model = jax.vmap(model)
         # FIXME: ucoeffs not supported for Map
         _, pred_y = model(t=t, ucoeffs=ucoeffs)
+        _check_output_shape(y, pred_y)
         res = (y - pred_y) * weight
         return res.reshape(-1)
 
@@ -410,6 +419,7 @@ def fit_multiple_shooting(
         x0s = jnp.concatenate((model.system.initial_state[None], x0s), axis=0)
         xs_pred, ys_pred = jax.vmap(model)(t=ts0, ucoeffs=ucoeffs, initial_state=x0s)
         # output residual
+        _check_output_shape(ys, ys_pred)
         res_y = ((ys - ys_pred) / std_y).reshape(-1)
         res_y = res_y / np.sqrt(len(res_y))
         # continuity residual

@@ -323,3 +323,13 @@ def test_estimate_initial_state():
         rtol=1e-02,
         atol=1e-04,
     )
+
+
+@pytest.mark.parametrize("fit", [fit_least_squares, fit_multiple_shooting])
+def test_fit_raises_on_output_shape_mismatch(fit):
+    t = jnp.linspace(0, 1, 50)
+    u = jnp.sin(2 * np.pi * t)
+    model = Flow(NonlinearDrag(1.0, 2.0, 3.0, 4.0))
+    _, y = model(t, u)  # has shape (50, 1)
+    with pytest.raises(ValueError, match="model output has shape"):
+        fit(model, t, y[:, 0], u)
