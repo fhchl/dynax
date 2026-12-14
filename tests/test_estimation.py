@@ -636,3 +636,20 @@ def test_fit_recovers_from_solver_failure(fit):
     init_model = Flow(Decay(1.0), stepsize_controller=stepsize_controller)
     res = fit(init_model, t, y)
     npt.assert_allclose(res.result.system.a, 1.3, rtol=1e-3)
+
+
+def test_covariance_of_unidentifiable_parameters():
+    jac = np.random.default_rng(0).normal(size=(100, 4))
+    pcov_identifiable = _compute_covariance(jac[:, :1], 1.0, absolute_sigma=False)
+    jac[:, 0] -= jac[:, 1:] @ np.linalg.lstsq(jac[:, 1:], jac[:, 0])[0]
+    jac[:, 2] = 0  # no influence
+    jac[:, 3] = -2 * jac[:, 1]  # only a linear combination is identifiable
+    with pytest.warns(UserWarning, match=r"indices \[1, 2, 3\]"):
+        pcov = _compute_covariance(jac, 1.0, absolute_sigma=True)
+    npt.assert_allclose(pcov[0, 0], 1 / np.sum(jac[:, 0] ** 2))
+    assert np.isinf(pcov[1:]).all() and np.isinf(pcov[:, 1:]).all()
+    assert np.isfinite(pcov_identifiable).all()
+    # no NaNs for a perfect fit
+    with pytest.warns(UserWarning):
+        pcov = _compute_covariance(jac, 0.0, absolute_sigma=False)
+    assert not np.isnan(pcov).any()

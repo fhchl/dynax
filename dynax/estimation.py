@@ -17,7 +17,6 @@ import jax.tree_util as jtu
 import numpy as np
 import scipy.signal as sig
 from jax.flatten_util import ravel_pytree
-from scipy.linalg import pinvh
 from scipy.optimize import least_squares, OptimizeResult
 from scipy.optimize._optimize import MemoizeJac
 
@@ -65,35 +64,50 @@ def _key_paths(tree: Any, root: str = "tree") -> list[str]:
 def _compute_covariance(
     jac, cost, absolute_sigma: bool, cov_prior: Optional[np.ndarray] = None
 ) -> np.ndarray:
-    """Compute covariance matrix from least-squares result."""
+    """Compute covariance matrix from least-squares result.
+
+    The rows and columns of parameters that are not identifiable are infinite.
+    """
     rsize, xsize = jac.shape
-    rtol = np.finfo(float).eps * max(rsize, xsize)
     hess = np.asarray(jac.T @ jac)
     if cov_prior is not None:
         # pcov = inv(J^T J + Σₚ⁻¹)
         hess = hess + np.linalg.inv(cov_prior)
-    # Normalize to unit diagonal, so that the cutoff of the pseudo-inverse does not
-    # depend on the units of the parameters.
+
+    s_sq = 1.0
+    has_dof = True
+    if not absolute_sigma:
+        has_dof = rsize > xsize
+        if has_dof:
+            s_sq = 2 * cost / (rsize - xsize)  # cost is half the sum of squares
+
+    if not has_dof or not np.isfinite(hess).all():
+        warnings.warn(
+            "Covariance of the parameters could not be estimated", stacklevel=2
+        )
+        return np.full((xsize, xsize), np.inf)
+
+    # Normalize to unit diagonal, so that the rank does not depend on the units of the
+    # parameters.
     scale = np.sqrt(np.diag(hess))
     scale = np.where(scale > 0, scale, 1)
     scale = np.outer(scale, scale)
-    pcov = cast(np.ndarray, pinvh(hess / scale, rtol=rtol)) / scale
+    eigvals, eigvecs = np.linalg.eigh(hess / scale)
+    rtol = np.finfo(float).eps * max(rsize, xsize)
+    in_null = eigvals <= rtol * eigvals.max()
+    basis, null_basis = eigvecs[:, ~in_null], eigvecs[:, in_null]
+    pcov = s_sq * (basis / eigvals[~in_null]) @ basis.T / scale
 
-    warn_cov = False
-    if not absolute_sigma:
-        if rsize > xsize:
-            s_sq = 2 * cost / (rsize - xsize)  # cost is half the sum of squares
-            pcov = pcov * s_sq
-        else:
-            warn_cov = True
-
-    if np.isnan(pcov).any():
-        warn_cov = True
-
-    if warn_cov:
-        pcov.fill(np.inf)
+    # Parameters that contribute to the null space are not identifiable. The tolerance
+    # ignores round-off errors in the eigenvectors.
+    unidentifiable = np.any(np.abs(null_basis) > 1e-6, axis=1)
+    if unidentifiable.any():
+        pcov[unidentifiable, :] = np.inf
+        pcov[:, unidentifiable] = np.inf
         warnings.warn(
-            "Covariance of the parameters could not be estimated", stacklevel=2
+            "Covariance could not be estimated for the unidentifiable parameters with "
+            f"indices {np.flatnonzero(unidentifiable).tolist()}",
+            stacklevel=2,
         )
 
     return pcov
@@ -232,6 +246,7 @@ def fit_least_squares(
 
         - `result`: Fitted model.
         - `pcov`: Covariance matrix of the predicted parameters.
+          Infinite for parameters that are not identifiable from the data.
         - `y_pred`: Predicted outputs.
         - `key_paths`: Paths to free parameters of the model, see
           :py:func:`jax.tree_util.tree_flatten_with_path`.
@@ -584,7 +599,8 @@ def fit_csd_matching(
         Result object with these additional attributes.
 
         - `result`: Fitted model.
-        - `pcov`: Estimated covariance of the parameters.
+        - `pcov`: Estimated covariance of the parameters. Infinite for
+          parameters that are not identifiable from the data.
         - `key_paths`: Paths to free parameters of the model, see
           :py:func:`jax.tree_util.tree_flatten_with_path`.
         - `mse`: Mean-squared error.
