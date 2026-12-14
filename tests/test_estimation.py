@@ -520,3 +520,25 @@ def test_verbose_mse_does_not_change_robust_fit(kwargs):
     )
     npt.assert_allclose(res_mse.x, res.x, rtol=1e-4)
     npt.assert_allclose(res_mse.cost, res.cost, rtol=1e-6)
+
+
+@pytest.mark.parametrize("num_samples, num_shots", [(20, 5), (25, 10), (20, 19)])
+def test_fit_multiple_shooting_segments(num_samples, num_shots):
+    t = jnp.linspace(0, 1, num_samples)
+    u = jnp.sin(t)
+    model = Flow(SpringMassDamper(1.0, 2.0, 3.0))
+    _, y = model(t, u)
+    res = fit_multiple_shooting(model, t, y, u, num_shots=num_shots, max_nfev=1)
+    assert len(res.ts) == len(res.x0s) == num_shots
+    # segments are connected and only an incomplete segment is dropped
+    npt.assert_array_equal(res.ts[1:, 0], res.ts[:-1, -1])
+    assert num_samples - len(np.unique(res.ts)) < num_shots
+
+
+@pytest.mark.parametrize("num_shots", [0, 20])
+def test_fit_multiple_shooting_raises_on_invalid_num_shots(num_shots):
+    t = jnp.linspace(0, 1, 20)
+    model = Flow(LotkaVolterra(alpha=1.0, beta=1.0, gamma=1.5, delta=2.0))
+    _, y = model(t)
+    with pytest.raises(ValueError, match="num_shots must be"):
+        fit_multiple_shooting(model, t, y, num_shots=num_shots)

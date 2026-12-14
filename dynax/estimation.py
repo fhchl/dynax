@@ -341,8 +341,8 @@ def fit_multiple_shooting(
         y: Outputs with time dimension along the first axis.
         u: Optional inputs with time along the first axis.
         num_shots: Number of shooting segments the training problem is divided into.
-            If the length of the signals is not divisible by `num_shots`, the last few
-            samples are ignored.
+            Neighboring segments share one sample. If the length of the signals minus
+            one is not divisible by `num_shots`, the last few samples are ignored.
         continuity_penalty: Weights the penalty for discontinuities of the solution
             along shooting segment boundaries.
         kwargs: Optional parameters for :py:func:`scipy.optimize.least_squares`.
@@ -374,11 +374,15 @@ def fit_multiple_shooting(
         )
         assert t.shape[0] == y.shape[0] == u.shape[0], msg
 
-    # Compute number of samples per segment. Remove samples at end if total
-    # number is not divisible by num_shots.
+    # Compute number of samples per segment. Neighboring segments share one sample.
+    # Remove samples at end that don't fill a segment.
     num_samples = len(t)
+    if not 1 <= num_shots < num_samples:
+        raise ValueError(
+            f"num_shots must be between 1 and {num_samples - 1}, but is {num_shots}."
+        )
     num_samples_per_segment = int(np.floor((num_samples + (num_shots - 1)) / num_shots))
-    leftover_samples = num_samples - (num_samples_per_segment * num_shots)
+    leftover_samples = num_samples - ((num_samples_per_segment - 1) * num_shots + 1)
     if leftover_samples:
         print("Warning: removing last ", leftover_samples, "samples.")
     num_samples -= leftover_samples
