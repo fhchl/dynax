@@ -122,15 +122,14 @@ def _least_squares(
         _reg_term = reg_term  # https://github.com/python/mypy/issues/7268
         wrapped = lambda params: jnp.concatenate((_base(params), _reg_term(params)))
 
+    mse_scaling = 1.0
     if verbose_mse:
         # Scale cost to mean-squared error
         _mse_base = wrapped
-
-        def _mse_wrapped(params: Array) -> Array:
-            res = _mse_base(params)
-            return res * np.sqrt(2 / res.size)
-
-        wrapped = _mse_wrapped
+        mse_scaling = np.sqrt(2 / jax.eval_shape(wrapped, init_params).size)
+        wrapped = lambda params: _mse_base(params) * mse_scaling
+        # Robust loss functions depend on the size of the residuals relative to f_scale
+        kwargs["f_scale"] = kwargs.get("f_scale", 1.0) * mse_scaling
 
     if x_scale:
         # Scale parameters and bounds by initial values
@@ -158,7 +157,6 @@ def _least_squares(
 
     if verbose_mse:
         # Rescale to Least Squares cost
-        mse_scaling = np.sqrt(2 / res.fun.size)
         res.fun = res.fun / mse_scaling
         res.jac = res.jac / mse_scaling
         res.cost = res.cost / mse_scaling**2

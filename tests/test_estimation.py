@@ -492,3 +492,31 @@ def test_csd_matching_accepts_diagonal_of_uncorrelated_inputs():
     Syu = jax.vmap(transfer_function(sys))(2j * np.pi * f) * Suu[:, None, :]
     res = fit_csd_matching(sys, f, Syu, Suu, max_nfev=1)
     npt.assert_allclose(res.fun, 0, atol=1e-12)
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"f_scale": 3.0}])
+def test_verbose_mse_does_not_change_robust_fit(kwargs):
+    rng = np.random.default_rng(0)
+    t = np.linspace(0, 5, 200)
+    u = rng.normal(size=len(t))
+    _, y = Flow(SpringMassDamper(1.0, 2.0, 30.0))(t, u)
+    y = np.asarray(y) + 0.01 * rng.normal(size=y.shape)
+    y[::10] += 1  # outliers
+    init_model = Flow(SpringMassDamper(1.5, 1.0, 20.0))
+    res, res_mse = (
+        fit_least_squares(
+            init_model,
+            t,
+            y,
+            u,
+            sigma=0.01,
+            loss="soft_l1",
+            verbose_mse=verbose_mse,
+            xtol=1e-12,
+            ftol=1e-12,
+            **kwargs,
+        )
+        for verbose_mse in (False, True)
+    )
+    npt.assert_allclose(res_mse.x, res.x, rtol=1e-4)
+    npt.assert_allclose(res_mse.cost, res.cost, rtol=1e-6)
