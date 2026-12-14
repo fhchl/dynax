@@ -369,8 +369,10 @@ def fit_multiple_shooting(
         kwargs: Optional parameters for :py:func:`scipy.optimize.least_squares`.
 
     Returns:
-        Result object with the following additional attributes
+        Result object with the following attributes
 
+        - `cost`: The mean-squared error of the normalized outputs plus the squared
+          `continuity_penalty` times the mean-squared normalized discontinuities.
         - `result`: The fitted model.
         - `x0s`: The initial states of the shooting segments.
         - `ts`: The times of the segments.
@@ -470,13 +472,16 @@ def fit_multiple_shooting(
         # output residual
         _check_output_shape(ys, ys_pred)
         res_y = ((ys - ys_pred) / std_y).reshape(-1)
-        res_y = res_y / np.sqrt(len(res_y))
+        res_y = res_y * np.sqrt(2 / res_y.size)
         # continuity residual
         res_x0 = ((x0s[1:] - xs_pred[:-1, -1]) / std_x).reshape(-1)
-        res_x0 = res_x0 / np.sqrt(len(res_x0))
+        res_x0 = res_x0 * np.sqrt(2 / max(res_x0.size, 1))
         return jnp.concatenate((res_y, continuity_penalty * res_x0))
 
-    res = _least_squares(residuals, init_params, bounds, x_scale=False, **kwargs)
+    # The residuals are already scaled to mean-squared errors.
+    res = _least_squares(
+        residuals, init_params, bounds, x_scale=False, verbose_mse=False, **kwargs
+    )
 
     x0s, model_params = unravel_params(res.x)
     res.result = unravel_model(model_params)
