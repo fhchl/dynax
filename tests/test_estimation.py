@@ -815,3 +815,17 @@ def test_initial_state_of_linear_system_is_not_a_parameter():
     A, B, C, D = jnp.eye(2), jnp.ones((2, 1)), jnp.ones((1, 2)), jnp.zeros((1, 1))
     params, _, _ = ravel_and_bounds(Flow(LinearSystem(A, B, C, D)))  # type: ignore[call-arg]
     assert len(params) == A.size + B.size + C.size + D.size
+
+
+@pytest.mark.parametrize("fit", [fit_least_squares, fit_multiple_shooting])
+def test_fit_explains_failure_at_initial_parameters(fit):
+    t = jnp.linspace(0, 1, 20)
+    u = jnp.sin(t)
+    model = Flow(SpringMassDamper(1.0, 2.0, 3.0))
+    _, y = model(t, u)
+    stiff_model = Flow(
+        SpringMassDamper(1.0, 2.0, 1e12),
+        stepsize_controller=PIDController(rtol=1e-8, atol=1e-10),
+    )
+    with pytest.raises(ValueError, match="initial parameters"):
+        fit(stiff_model, t, y, u)

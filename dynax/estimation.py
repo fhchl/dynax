@@ -156,14 +156,22 @@ def _least_squares(
 
     fun = MemoizeJac(eqx.filter_jit(lambda x: value_and_jacfwd(wrapped, x)))
     jac = fun.derivative
-    res = least_squares(
-        fun,
-        init_params,
-        bounds=bounds,
-        jac=jac,  # type: ignore[arg-type]
-        x_scale="jac",
-        **kwargs,
-    )
+    try:
+        res = least_squares(
+            fun,
+            init_params,
+            bounds=bounds,
+            jac=jac,  # type: ignore[arg-type]
+            x_scale="jac",
+            **kwargs,
+        )
+    except ValueError as e:
+        if "initial point" not in str(e):
+            raise
+        raise ValueError(
+            "Residuals are not finite for the initial parameters. The model may "
+            "diverge or the solver may fail, e.g. by reaching max_steps."
+        ) from e
 
     if x_scale:
         # Unscale parameters and Jacobian
