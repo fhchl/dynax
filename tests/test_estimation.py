@@ -732,3 +732,12 @@ def test_fit_with_constant_state(fit, constant):
     kwargs = {"num_shots": 3} if fit is fit_multiple_shooting else {}
     res = fit(Flow(ConstantState(1.0)), t, y, **kwargs)
     npt.assert_allclose(res.result.system.a, 2.0, rtol=1e-3)
+
+
+@pytest.mark.parametrize("kwargs", [{"verbose_mse": True}, {"x_scale": True}])
+def test_fit_multiple_shooting_accepts_least_squares_options(kwargs):
+    t = jnp.linspace(0, 1, 21)
+    model = Flow(LotkaVolterra(alpha=1.0, beta=1.0, gamma=1.5, delta=2.0))
+    _, y = model(t)
+    res = fit_multiple_shooting(model, t, y, num_shots=2, max_nfev=1, **kwargs)
+    assert np.isfinite(res.cost)

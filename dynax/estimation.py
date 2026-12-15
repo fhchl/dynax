@@ -486,10 +486,9 @@ def fit_multiple_shooting(
         res_x0 = res_x0 * np.sqrt(2 / max(res_x0.size, 1))
         return jnp.concatenate((res_y, continuity_penalty * res_x0))
 
-    # The residuals are already scaled to mean-squared errors.
-    res = _least_squares(
-        residuals, init_params, bounds, x_scale=False, verbose_mse=False, **kwargs
-    )
+    kwargs.pop("verbose_mse", None)  # the residuals are already mean-squared errors
+    kwargs.setdefault("x_scale", False)
+    res = _least_squares(residuals, init_params, bounds, verbose_mse=False, **kwargs)
 
     x0s, model_params = unravel_params(res.x)
     res.result = unravel_model(model_params)
