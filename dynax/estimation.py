@@ -18,6 +18,7 @@ import numpy as np
 import scipy.signal as sig
 from jax.flatten_util import ravel_pytree
 from scipy.optimize import least_squares, OptimizeResult
+from scipy.optimize._lsq.least_squares import construct_loss_function
 from scipy.optimize._optimize import MemoizeJac
 
 from .custom_types import Array, ArrayLike
@@ -125,6 +126,8 @@ def _least_squares(
 ) -> OptimizeResult:
     """Least-squares with jit, autodiff, parameter scaling and regularization."""
 
+    loss, f_scale = kwargs.get("loss", "linear"), kwargs.get("f_scale", 1.0)
+
     # Build up the residual function via a chain of wrappers.
     wrapped: Callable[[Array], Array] = fun_
 
@@ -177,7 +180,11 @@ def _least_squares(
         # Remove regularization from residuals and Jacobian and cost
         res.fun = res.fun[: -len(init_params)]
         res.jac = res.jac[: -len(init_params)]
-        res.cost = np.sum(res.fun**2) / 2
+        loss_function = construct_loss_function(res.fun.size, loss, f_scale)
+        if loss_function is None:
+            res.cost = np.sum(res.fun**2) / 2
+        else:
+            res.cost = loss_function(res.fun, cost_only=True)
 
     return res
 

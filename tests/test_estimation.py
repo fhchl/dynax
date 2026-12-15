@@ -795,3 +795,17 @@ def test_robust_loss_in_multiple_shooting_matches_least_squares():
     res = fit_least_squares(init_model, t, y, u, **kwargs)
     res_ms = fit_multiple_shooting(init_model, t, y, u, num_shots=1, **kwargs)
     npt.assert_allclose(res_ms.x, res.x, rtol=1e-4)
+
+
+@pytest.mark.parametrize("verbose_mse", [True, False])
+def test_cost_of_robust_fit_without_regularization(verbose_mse):
+    rng = np.random.default_rng(0)
+    t = np.linspace(0, 1, 50)
+    u = rng.normal(size=len(t))
+    _, y = Flow(SpringMassDamper(1.0, 2.0, 30.0))(t, u)
+    y = np.asarray(y) + 0.1 * rng.normal(size=y.shape)
+    model = Flow(SpringMassDamper(1.5, 1.0, 20.0))
+    kwargs = dict(loss="huber", f_scale=0.5, verbose_mse=verbose_mse, max_nfev=3)
+    res = fit_least_squares(model, t, y, u, **kwargs)
+    res_reg = fit_least_squares(model, t, y, u, reg_val=1e-9, **kwargs)
+    npt.assert_allclose(res_reg.cost, res.cost, rtol=1e-6)
