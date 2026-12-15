@@ -69,10 +69,10 @@ def _compute_covariance(
     The rows and columns of parameters that are not identifiable are infinite.
     """
     rsize, xsize = jac.shape
-    hess = np.asarray(jac.T @ jac)
+    jac = np.asarray(jac)
     if cov_prior is not None:
-        # pcov = inv(J^T J + Σₚ⁻¹)
-        hess = hess + np.linalg.inv(cov_prior)
+        # pcov = inv(J^T J + Σₚ⁻¹) = inv(J'^T J') with J' = [J; L^T] and Σₚ⁻¹ = L L^T
+        jac = np.concatenate((jac, np.linalg.cholesky(np.linalg.inv(cov_prior)).T))
 
     s_sq = 1.0
     has_dof = True
@@ -81,22 +81,23 @@ def _compute_covariance(
         if has_dof:
             s_sq = 2 * cost / (rsize - xsize)  # cost is half the sum of squares
 
-    if not has_dof or not np.isfinite(hess).all():
+    if not has_dof or not np.isfinite(jac).all():
         warnings.warn(
             "Covariance of the parameters could not be estimated", stacklevel=2
         )
         return np.full((xsize, xsize), np.inf)
 
-    # Normalize to unit diagonal, so that the rank does not depend on the units of the
-    # parameters.
-    scale = np.sqrt(np.diag(hess))
+    # Zero rows don't change the result, but give a singular value for every parameter.
+    jac = np.pad(jac, ((0, max(xsize - len(jac), 0)), (0, 0)))
+    # Normalize columns, so that the rank does not depend on the units of the
+    # parameters. The threshold for the rank is the same as in scipy's curve_fit.
+    scale = np.linalg.norm(jac, axis=0)
     scale = np.where(scale > 0, scale, 1)
-    scale = np.outer(scale, scale)
-    eigvals, eigvecs = np.linalg.eigh(hess / scale)
-    rtol = np.finfo(float).eps * max(rsize, xsize)
-    in_null = eigvals <= rtol * eigvals.max()
-    basis, null_basis = eigvecs[:, ~in_null], eigvecs[:, in_null]
-    pcov = s_sq * (basis / eigvals[~in_null]) @ basis.T / scale
+    _, sv, vt = np.linalg.svd(jac / scale, full_matrices=False)
+    in_null = sv <= np.finfo(float).eps * max(rsize, xsize) * sv[0]
+    basis = vt[~in_null].T / sv[~in_null]
+    pcov = s_sq * (basis @ basis.T) / np.outer(scale, scale)
+    null_basis = vt[in_null].T
 
     # Parameters that contribute to the null space are not identifiable. The tolerance
     # ignores round-off errors in the eigenvectors.

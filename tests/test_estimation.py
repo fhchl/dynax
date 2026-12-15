@@ -1,3 +1,5 @@
+import warnings
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -741,3 +743,22 @@ def test_fit_multiple_shooting_accepts_least_squares_options(kwargs):
     _, y = model(t)
     res = fit_multiple_shooting(model, t, y, num_shots=2, max_nfev=1, **kwargs)
     assert np.isfinite(res.cost)
+
+
+def test_covariance_of_ill_conditioned_parameters():
+    x = np.linspace(0, 1, 100)
+    jac = np.stack((x, x + 1e-7 * np.sin(30 * x)), axis=1)
+    _, sv, vt = np.linalg.svd(jac, full_matrices=False)
+    pcov_ref = (vt.T / sv**2) @ vt  # as in scipy's curve_fit
+    pcov = _compute_covariance(jac, 1.0, absolute_sigma=True)
+    npt.assert_allclose(pcov, pcov_ref, rtol=1e-6)
+
+
+def test_covariance_with_fewer_residuals_than_parameters():
+    jac = np.array([[1.0, 2.0, 0.0]])
+    with pytest.warns(UserWarning, match=r"indices \[0, 1, 2\]"):
+        pcov = _compute_covariance(jac, 0.0, absolute_sigma=True, cov_prior=None)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        pcov = _compute_covariance(jac, 0.0, True, cov_prior=np.eye(3))
+    npt.assert_allclose(pcov, np.linalg.inv(jac.T @ jac + np.eye(3)))
