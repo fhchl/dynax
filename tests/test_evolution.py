@@ -165,3 +165,14 @@ def test_control_affine_output_shape_with_multiple_inputs():
     t = jnp.linspace(0, 1, 10)
     _, y = Flow(TwoInputs())(t, jnp.ones((10, 2)))
     assert y.shape == (10, 1)
+
+
+def test_discrete_model_with_time_and_several_inputs():
+    A, B, C, D = 0.5 * jnp.eye(2), jnp.eye(2), jnp.eye(2), jnp.zeros((2, 2))
+    model = Map(LinearSystem(A, B, C, D))  # type: ignore[call-arg]
+    u = jnp.arange(20.0).reshape(10, 2)
+    x, y = model(u=u)
+    x_t, y_t = model(jnp.arange(10), u)
+    npt.assert_array_equal(x_t, x)
+    npt.assert_array_equal(y_t, y)
+    npt.assert_allclose(x[1:], 0.5 * x[:-1] + u[:-1])

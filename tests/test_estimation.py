@@ -18,6 +18,7 @@ from dynax import (
     fit_multiple_shooting,
     Flow,
     LinearSystem,
+    Map,
     non_negative_field,
     transfer_function,
 )
@@ -829,3 +830,35 @@ def test_fit_explains_failure_at_initial_parameters(fit):
     )
     with pytest.raises(ValueError, match="initial parameters"):
         fit(stiff_model, t, y, u)
+
+
+class DiscreteSystem(AbstractSystem):
+    a: float = field()
+    initial_state: Array = static_field(default_factory=lambda: jnp.zeros(2))
+    n_inputs: int | str = static_field(default="scalar")
+
+    def vector_field(
+        self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+    ) -> Array:
+        assert u is not None
+        A = jnp.array([[self.a, 0.2], [-0.2, 0.8]])
+        return A @ x + jnp.array([0.0, 1.0]) * u
+
+
+@pytest.mark.parametrize("fit", [fit_least_squares, fit_multiple_shooting])
+def test_fit_discrete_model(fit):
+    t = jnp.arange(100)
+    u = jnp.asarray(np.random.default_rng(0).normal(size=len(t)))
+    _, y = Map(DiscreteSystem(0.9))(t, u)
+    kwargs = {"num_shots": 3} if fit is fit_multiple_shooting else {}
+    res = fit(Map(DiscreteSystem(0.5)), t, y, u, **kwargs)
+    npt.assert_allclose(res.result.system.a, 0.9, rtol=1e-6)
+
+
+def test_fit_discrete_model_on_batch():
+    t = jnp.arange(20)
+    us = jnp.stack((jnp.sin(t), jnp.cos(t)))
+    ts = jnp.stack((t, t))
+    _, ys = jax.vmap(Map(DiscreteSystem(0.9)))(ts, us)
+    res = fit_least_squares(Map(DiscreteSystem(0.5)), ts, ys, us, batched=True)
+    npt.assert_allclose(res.result.system.a, 0.9, rtol=1e-6)

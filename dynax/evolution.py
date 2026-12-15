@@ -23,7 +23,7 @@ from jaxtyping import PyTree
 from .custom_types import ArrayLike
 from .interpolation import spline_it
 from .system import AbstractSystem
-from .util import broadcast_right, dim2shape
+from .util import dim2shape
 
 
 class AbstractEvolution(Module):
@@ -221,25 +221,16 @@ class Map(AbstractEvolution):
         if t is u is num_steps is None:
             raise ValueError("must specify one of num_steps, t, or u.")
 
-        if t is not None and u is not None:
-            if t.shape[0] != u.shape[0]:
-                raise ValueError("t and u must have the same first dimension.")
-            inputs = jnp.stack((broadcast_right(t, u), u), axis=1)
-            unpack = lambda input: (input[0], input[1])
-        elif t is not None:
-            inputs = t
-            unpack = lambda input: (input, None)
-        else:  # u is not None
-            inputs = u
-            unpack = lambda input: (None, input)
+        if t is not None and u is not None and t.shape[0] != u.shape[0]:
+            raise ValueError("t and u must have the same first dimension.")
 
         # Evolve.
         def scan_fun(state, input):
-            t, u = unpack(input)
+            t, u = input
             next_state = self.system.vector_field(state, u, t)
             return next_state, state
 
-        _, x = jax.lax.scan(scan_fun, initial_state, inputs, length=num_steps)
+        _, x = jax.lax.scan(scan_fun, initial_state, (t, u), length=num_steps)
 
         # Compute output.
         y = jax.vmap(self.system.output)(x, u, t)

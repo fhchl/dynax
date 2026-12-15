@@ -22,7 +22,7 @@ from scipy.optimize._lsq.least_squares import construct_loss_function
 from scipy.optimize._optimize import MemoizeJac
 
 from .custom_types import Array, ArrayLike
-from .evolution import AbstractEvolution
+from .evolution import AbstractEvolution, Flow
 from .system import AbstractSystem
 from .util import broadcast_right, mse, nmse, nrmse, value_and_jacfwd
 
@@ -197,6 +197,20 @@ def _least_squares(
     return res
 
 
+def _simulate(
+    model: AbstractEvolution,
+    t: Array,
+    u: Optional[Array],
+    initial_state: Optional[Array] = None,
+    throw: bool = True,
+) -> tuple[Array, Array]:
+    """Simulate model. For a `Flow`, `u` holds the spline coefficients of the input."""
+    if isinstance(model, Flow):
+        ucoeffs = cast(Any, u)
+        return model(t, ucoeffs=ucoeffs, initial_state=initial_state, throw=throw)
+    return model(t, u, initial_state)
+
+
 def _check_output_shape(y: Array, pred_y: Array) -> None:
     """Raise if shapes differ, as residuals would otherwise broadcast silently."""
     if y.shape != pred_y.shape:
@@ -291,11 +305,11 @@ def fit_least_squares(
         sigma = np.asarray(sigma)
         weight = 1 / sigma
 
+    uin = None  # input as passed to _simulate
     if u is not None:
-        u = jnp.asarray(u)
-        ucoeffs = calc_coeffs(t, u)
-    else:
-        ucoeffs = None
+        uin = jnp.asarray(u)
+        if isinstance(model, Flow):
+            uin = calc_coeffs(t, uin)
 
     init_params, bounds, unravel = ravel_and_bounds(model)
 
@@ -317,12 +331,11 @@ def fit_least_squares(
 
     def residual_term(params_flat):
         model = unravel(params_flat)
-        # FIXME: ucoeffs not supported for Map
-        simulate = lambda t, ucoeffs: model(t=t, ucoeffs=ucoeffs, throw=throw)
+        simulate = lambda t, u: _simulate(model, t, u, throw=throw)
         if batched:
             # this can use pmap, if batch size is smaller than CPU cores
             simulate = jax.vmap(simulate)
-        _, pred_y = simulate(t, ucoeffs)
+        _, pred_y = simulate(t, uin)
         _check_output_shape(y, pred_y)
         res = (y - pred_y) * weight
         return res.reshape(-1)
@@ -454,13 +467,15 @@ def fit_multiple_shooting(
     # the optimizer tends to end up in the same local minima as single shooting.
     x0s = np.zeros((num_shots - 1, n_states))
 
-    ucoeffs = None
     us: Array | None = None
+    uin: Array | None = None  # input as passed to _simulate
     if u is not None:
         us = u[:num_samples]
         us = _moving_window(us, num_samples_per_segment, num_samples_per_segment - 1)
-        compute_coeffs = lambda t, u: jnp.stack(dfx.backward_hermite_coefficients(t, u))
-        ucoeffs = jax.vmap(compute_coeffs)(ts, us)
+        uin = us
+        if isinstance(model, Flow):
+            coeffs = lambda t, u: jnp.stack(dfx.backward_hermite_coefficients(t, u))
+            uin = jax.vmap(coeffs)(ts, us)
 
     # Times relative to the start of each segment. Only returned for convenience, the
     # segments are simulated at their true times as the system may be time-varying.
@@ -484,11 +499,9 @@ def fit_multiple_shooting(
     # must not depend on the parameters, else inflating the states reduces the loss.
     if state_scale is None:
         x0s_all = jnp.concatenate((jnp.asarray(model.system.initial_state)[None], x0s))
-        xs_init, _ = jax.vmap(
-            lambda t, ucoeffs, x0: cast(Any, model)(
-                t=t, ucoeffs=ucoeffs, initial_state=x0, throw=False
-            )
-        )(ts, ucoeffs, x0s_all)
+        xs_init, _ = jax.vmap(lambda t, u, x0: _simulate(model, t, u, x0, throw=False))(
+            ts, uin, x0s_all
+        )
         std_x = _nonzero_std(xs_init, axis=(0, 1))
     else:
         std_x = np.asarray(state_scale)
@@ -500,10 +513,8 @@ def fit_multiple_shooting(
         x0s, model_params = unravel_params(params)
         model = unravel_model(model_params)
         x0s = jnp.concatenate((model.system.initial_state[None], x0s), axis=0)
-        simulate = lambda t, ucoeffs, x0: model(
-            t=t, ucoeffs=ucoeffs, initial_state=x0, throw=throw
-        )
-        xs_pred, ys_pred = jax.vmap(simulate)(ts, ucoeffs, x0s)
+        simulate = lambda t, u, x0: _simulate(model, t, u, x0, throw=throw)
+        xs_pred, ys_pred = jax.vmap(simulate)(ts, uin, x0s)
         # output residual
         _check_output_shape(ys, ys_pred)
         res_y = ((ys - ys_pred) / std_y).reshape(-1)
