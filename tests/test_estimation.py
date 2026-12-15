@@ -809,3 +809,9 @@ def test_cost_of_robust_fit_without_regularization(verbose_mse):
     res = fit_least_squares(model, t, y, u, **kwargs)
     res_reg = fit_least_squares(model, t, y, u, reg_val=1e-9, **kwargs)
     npt.assert_allclose(res_reg.cost, res.cost, rtol=1e-6)
+
+
+def test_initial_state_of_linear_system_is_not_a_parameter():
+    A, B, C, D = jnp.eye(2), jnp.ones((2, 1)), jnp.ones((1, 2)), jnp.zeros((1, 1))
+    params, _, _ = ravel_and_bounds(Flow(LinearSystem(A, B, C, D)))  # type: ignore[call-arg]
+    assert len(params) == A.size + B.size + C.size + D.size
