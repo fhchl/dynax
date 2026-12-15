@@ -499,6 +499,8 @@ def fit_multiple_shooting(
         return jnp.concatenate((res_y, continuity_penalty * res_x0))
 
     kwargs.pop("verbose_mse", None)  # the residuals are already mean-squared errors
+    # Let f_scale of robust loss functions refer to the normalized outputs.
+    kwargs["f_scale"] = kwargs.get("f_scale", 1.0) * np.sqrt(2 / ys.size)
     kwargs.setdefault("x_scale", False)
     res = _least_squares(residuals, init_params, bounds, verbose_mse=False, **kwargs)
 

@@ -781,3 +781,17 @@ def test_nonzero_std_of_constant(dtype, value, size):
     x = np.full((size, 2), value, dtype=dtype)
     x[:, 1] = np.arange(size) % 2
     npt.assert_allclose(_nonzero_std(x, axis=0), [1.0, 0.5], rtol=1e-3)
+
+
+def test_robust_loss_in_multiple_shooting_matches_least_squares():
+    rng = np.random.default_rng(0)
+    t = np.linspace(0, 5, 200)
+    u = rng.normal(size=len(t))
+    _, y = Flow(SpringMassDamper(1.0, 2.0, 30.0))(t, u)
+    y = np.asarray(y) + 0.01 * rng.normal(size=y.shape)
+    y[::10] += 1  # outliers
+    init_model = Flow(SpringMassDamper(1.5, 1.0, 20.0))
+    kwargs = dict(loss="soft_l1", f_scale=0.1, xtol=1e-12, ftol=1e-12)
+    res = fit_least_squares(init_model, t, y, u, **kwargs)
+    res_ms = fit_multiple_shooting(init_model, t, y, u, num_shots=1, **kwargs)
+    npt.assert_allclose(res_ms.x, res.x, rtol=1e-4)
