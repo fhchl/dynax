@@ -25,6 +25,7 @@ from dynax.custom_types import Array, FloatScalarLike
 from dynax.estimation import (
     _compute_covariance,
     _least_squares,
+    _nonzero_std,
     estimate_spectra,
     ravel_and_bounds,
 )
@@ -772,3 +773,11 @@ def test_covariance_with_fewer_residuals_than_parameters():
         warnings.simplefilter("error")
         pcov = _compute_covariance(jac, 0.0, True, cov_prior=np.eye(3))
     npt.assert_allclose(pcov, np.linalg.inv(jac.T @ jac + np.eye(3)))
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.int64])
+@pytest.mark.parametrize("value, size", [(0.1, 1000), (1 / 3, 12345), (2, 10)])
+def test_nonzero_std_of_constant(dtype, value, size):
+    x = np.full((size, 2), value, dtype=dtype)
+    x[:, 1] = np.arange(size) % 2
+    npt.assert_allclose(_nonzero_std(x, axis=0), [1.0, 0.5], rtol=1e-3)
