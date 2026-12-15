@@ -174,8 +174,9 @@ def _least_squares(
         if "initial point" not in str(e):
             raise
         raise ValueError(
-            "Residuals are not finite for the initial parameters. The model may "
-            "diverge or the solver may fail, e.g. by reaching max_steps."
+            "Residuals are not finite for the initial parameters. Check the data and "
+            "weights for non-finite values and zeros. Otherwise, the model may diverge "
+            "or the solver may fail, e.g. by reaching max_steps."
         ) from e
 
     if x_scale:
