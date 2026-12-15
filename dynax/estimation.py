@@ -18,6 +18,8 @@ import numpy as np
 import scipy.signal as sig
 from jax.flatten_util import ravel_pytree
 from scipy.optimize import least_squares, OptimizeResult
+
+# Private scipy API, see the docs of least_squares for the semantics.
 from scipy.optimize._lsq.least_squares import construct_loss_function
 from scipy.optimize._optimize import MemoizeJac
 
@@ -422,7 +424,11 @@ def fit_multiple_shooting(
         x0s: Initial guess for the initial states of all segments but the first, with
             shape `(num_shots - 1,) + initial_state.shape`. Defaults to zeros. To
             continue from a previous result `res`, pass `res.x0s[1:]`.
-        kwargs: Optional parameters for :py:func:`scipy.optimize.least_squares`.
+        kwargs: Optional parameters for :py:func:`scipy.optimize.least_squares`. For
+            robust loss functions, `f_scale` refers to the normalized outputs. The
+            threshold for discontinuities is `f_scale * sqrt(m / n) /
+            continuity_penalty` in units of `state_scale`, where `m` and `n` are the
+            numbers of discontinuities and outputs.
 
     Returns:
         Result object with the following attributes
