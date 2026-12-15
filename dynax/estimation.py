@@ -524,7 +524,10 @@ def fit_multiple_shooting(
         )
         std_x = _nonzero_std(xs_init, axis=(0, 1))
     else:
-        std_x = np.asarray(state_scale)
+        state_shape = np.shape(model.system.initial_state)
+        std_x = np.broadcast_to(np.asarray(state_scale, dtype=float), state_shape)
+        if not np.all(np.isfinite(std_x) & (std_x > 0)):
+            raise ValueError(f"state_scale must be positive and finite: {state_scale}")
 
     # See `fit_least_squares`.
     throw = kwargs.get("method") == "lm"

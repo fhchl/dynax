@@ -888,3 +888,12 @@ def test_covariance_with_partial_regularization():
     )
     expected = np.linalg.inv(res.jac.T @ res.jac + np.diag(reg_val**2))
     npt.assert_allclose(res.pcov, expected, rtol=1e-8)
+
+
+@pytest.mark.parametrize("state_scale", [np.array([1.0, 0.0]), np.inf, np.ones(3)])
+def test_fit_multiple_shooting_raises_on_invalid_state_scale(state_scale):
+    t = jnp.linspace(0, 1, 21)
+    model = Flow(LotkaVolterra(alpha=1.0, beta=1.0, gamma=1.5, delta=2.0))
+    _, y = model(t)
+    with pytest.raises(ValueError, match="state_scale|broadcast"):
+        fit_multiple_shooting(model, t, y, num_shots=2, state_scale=state_scale)
