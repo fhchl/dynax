@@ -769,10 +769,10 @@ def test_covariance_of_ill_conditioned_parameters():
 def test_covariance_with_fewer_residuals_than_parameters():
     jac = np.array([[1.0, 2.0, 0.0]])
     with pytest.warns(UserWarning, match=r"indices \[0, 1, 2\]"):
-        pcov = _compute_covariance(jac, 0.0, absolute_sigma=True, cov_prior=None)
+        pcov = _compute_covariance(jac, 0.0, absolute_sigma=True)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        pcov = _compute_covariance(jac, 0.0, True, cov_prior=np.eye(3))
+        pcov = _compute_covariance(jac, 0.0, True, prior_sqrt_precision=np.eye(3))
     npt.assert_allclose(pcov, np.linalg.inv(jac.T @ jac + np.eye(3)))
 
 
@@ -875,3 +875,16 @@ def test_fit_multiple_shooting_with_initial_segment_states():
     npt.assert_allclose(res.x0s, x[:76:25])
     with pytest.raises(ValueError, match="x0s must have shape"):
         fit_multiple_shooting(model, t, y, num_shots=4, x0s=x[:76:25])
+
+
+def test_covariance_with_partial_regularization():
+    t = np.linspace(0, 1, 50)
+    u = np.sin(5 * t)
+    model = Flow(SpringMassDamper(1.0, 2.0, 30.0))
+    _, y = model(t, u)
+    reg_val = np.array([10.0, 0.0, 1.0])
+    res = fit_least_squares(
+        model, t, y, u, sigma=0.1, absolute_sigma=True, reg_val=reg_val, max_nfev=1
+    )
+    expected = np.linalg.inv(res.jac.T @ res.jac + np.diag(reg_val**2))
+    npt.assert_allclose(res.pcov, expected, rtol=1e-8)

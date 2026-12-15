@@ -63,17 +63,22 @@ def _key_paths(tree: Any, root: str = "tree") -> list[str]:
 
 
 def _compute_covariance(
-    jac, cost, absolute_sigma: bool, cov_prior: Optional[np.ndarray] = None
+    jac,
+    cost,
+    absolute_sigma: bool,
+    prior_sqrt_precision: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Compute covariance matrix from least-squares result.
 
-    The rows and columns of parameters that are not identifiable are infinite.
+    The rows and columns of parameters that are not identifiable are infinite. With a
+    prior, `prior_sqrt_precision` is a matrix `R` with `R^T R = Σₚ⁻¹`. It may be
+    singular.
     """
     rsize, xsize = jac.shape
     jac = np.asarray(jac)
-    if cov_prior is not None:
-        # pcov = inv(J^T J + Σₚ⁻¹) = inv(J'^T J') with J' = [J; L^T] and Σₚ⁻¹ = L L^T
-        jac = np.concatenate((jac, np.linalg.cholesky(np.linalg.inv(cov_prior)).T))
+    if prior_sqrt_precision is not None:
+        # pcov = inv(J^T J + Σₚ⁻¹) = inv(J'^T J') with J' = [J; R]
+        jac = np.concatenate((jac, prior_sqrt_precision))
 
     s_sq = 1.0
     has_dof = True
@@ -319,10 +324,10 @@ def fit_least_squares(
 
     is_regularized = np.any(reg_val != 0)
     if is_regularized:
-        cov_prior = np.diag(1 / reg_val**2 * np.ones(len(init_params)))
+        prior_sqrt_precision = np.diag(np.abs(reg_val) * np.ones(len(init_params)))
         reg_term = lambda params: reg_val * (params - param_bias)
     else:
-        cov_prior = None
+        prior_sqrt_precision = None
         reg_term = None
 
     # If the solver fails, e.g. by reaching `max_steps`, the solution is not finite and
@@ -350,7 +355,9 @@ def fit_least_squares(
     )
 
     res.result = unravel(res.x)
-    res.pcov = _compute_covariance(res.jac, res.cost, absolute_sigma, cov_prior)
+    res.pcov = _compute_covariance(
+        res.jac, res.cost, absolute_sigma, prior_sqrt_precision
+    )
     res.y_pred = y - res.fun.reshape(y.shape) / weight
     res.key_paths = _key_paths(model, root=model.__class__.__name__)
     axis = (0, 1) if batched else 0
@@ -702,10 +709,10 @@ def fit_csd_matching(
 
     is_regularized = np.any(reg != 0)
     if is_regularized:
-        cov_prior = np.diag(1 / reg**2 * np.ones(len(init_params)))
+        prior_sqrt_precision = np.diag(np.abs(reg) * np.ones(len(init_params)))
         reg_term = lambda params: params * reg
     else:
-        cov_prior = None
+        prior_sqrt_precision = None
         reg_term = None
 
     def residuals(params):
@@ -735,7 +742,7 @@ def fit_csd_matching(
 
     res.result = unravel(res.x)
     res.pcov = _compute_covariance(
-        res.jac, res.cost, absolute_sigma, cov_prior=cov_prior
+        res.jac, res.cost, absolute_sigma, prior_sqrt_precision
     )
     res.key_paths = _key_paths(sys, root=sys.__class__.__name__)
     res.mse = np.atleast_1d(mse(Syu, Syu_pred))
