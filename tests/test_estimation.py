@@ -779,9 +779,11 @@ def test_covariance_with_fewer_residuals_than_parameters():
 @pytest.mark.parametrize("dtype", [np.float32, np.float64, np.complex64, np.int64])
 @pytest.mark.parametrize("value, size", [(0.1, 1000), (1 / 3, 12345), (2, 10)])
 def test_nonzero_std_of_constant(dtype, value, size):
-    x = np.full((size, 2), value, dtype=dtype)
+    x = np.full((size, 3), value, dtype=dtype)
     x[:, 1] = np.arange(size) % 2
-    npt.assert_allclose(_nonzero_std(x, axis=0), [1.0, 0.5], rtol=1e-3)
+    if np.issubdtype(dtype, np.inexact):
+        x[::3, 2] = np.nextafter(x[0, 2].real, 2 * x[0, 2].real)  # round-off noise
+    npt.assert_allclose(_nonzero_std(x, axis=0), [1.0, 0.5, 1.0], rtol=1e-3)
 
 
 def test_robust_loss_in_multiple_shooting_matches_least_squares():

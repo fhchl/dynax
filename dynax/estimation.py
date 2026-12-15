@@ -364,12 +364,11 @@ def fit_least_squares(
 def _nonzero_std(x: ArrayLike, **kwargs: Any) -> np.ndarray:
     """Compute standard deviation, but return 1 for signals constant up to round-off."""
     arr = np.asarray(x)
-    # Shifting makes constant signals exactly zero, as the sums in std accumulate
-    # round-off errors that grow with the length of the signal.
-    arr = arr - np.min(arr, axis=kwargs.get("axis"), keepdims=True)
-    std = np.std(arr, **kwargs)
     dtype = arr.dtype if np.issubdtype(arr.dtype, np.inexact) else np.float64
     eps = 10 * np.finfo(dtype).eps * np.max(np.abs(arr), **kwargs)
+    # Shifting makes constant signals exactly zero, as the sums in std accumulate
+    # round-off errors that grow with the length of the signal.
+    std = np.std(arr - np.min(arr, axis=kwargs.get("axis"), keepdims=True), **kwargs)
     return np.where(std > eps, std, 1.0)
 
 
