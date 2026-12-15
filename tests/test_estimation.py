@@ -695,22 +695,32 @@ def test_fit_multiple_shooting_with_unstable_initial_model():
     npt.assert_allclose(res.x[-3:], [1.0, 2.0, 3.0], rtol=1e-3)
 
 
+@pytest.mark.parametrize("state_scale", [None, np.array([2.0, 3.0])])
 @pytest.mark.parametrize("num_shots", [1, 4])
-def test_multiple_shooting_cost_is_mean_squared_error(num_shots):
+def test_multiple_shooting_cost_is_mean_squared_error(num_shots, state_scale):
     t = jnp.linspace(0, 10, 101)
     model = Flow(SpringMassDamper(1.0, 2.0, 3.0))
     u = jnp.sin(t)
     _, y = model(t, u)
     y = y + 0.1 * np.random.default_rng(0).normal(size=y.shape)
     res = fit_multiple_shooting(
-        model, t, y, u, num_shots=num_shots, continuity_penalty=0.5, max_nfev=1
+        model,
+        t,
+        y,
+        u,
+        num_shots=num_shots,
+        continuity_penalty=0.5,
+        state_scale=state_scale,
+        max_nfev=1,
     )
     xs, ys_pred = jax.vmap(model)(res.ts, res.us, res.x0s)
     ys = jnp.interp(res.ts, t, y[:, 0]), jnp.interp(res.ts, t, y[:, 1])
     cost = np.mean((jnp.stack(ys, axis=-1) - ys_pred) ** 2 / np.var(y, axis=0))
     if num_shots > 1:
         gaps = res.x0s[1:] - xs[:-1, -1]
-        cost += 0.5**2 * np.mean(gaps**2 / np.var(xs, axis=(0, 1)))
+        if state_scale is None:
+            state_scale = np.std(xs, axis=(0, 1))
+        cost += 0.5**2 * np.mean(gaps**2 / state_scale**2)
     npt.assert_allclose(res.cost, cost)
 
 

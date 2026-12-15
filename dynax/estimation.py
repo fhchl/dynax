@@ -354,6 +354,7 @@ def fit_multiple_shooting(
     u: Optional[ArrayLike] = None,
     num_shots: int = 1,
     continuity_penalty: float = 0.1,
+    state_scale: Optional[ArrayLike] = None,
     **kwargs,
 ) -> OptimizeResult:
     """Fit evolution model with multiple shooting.
@@ -373,8 +374,11 @@ def fit_multiple_shooting(
             Neighboring segments share one sample. If the length of the signals minus
             one is not divisible by `num_shots`, the last few samples are ignored.
         continuity_penalty: Weights the penalty for discontinuities of the solution
-            along shooting segment boundaries. Discontinuities are measured relative to
-            the standard deviation of the states of the initial model.
+            along shooting segment boundaries.
+        state_scale: Scale of the states by which discontinuities are divided.
+            Defaults to the standard deviation of the states of the segments simulated
+            with the initial model. Set it if the initial model is unstable, as the
+            continuity penalty is effectively disabled for huge scales.
         kwargs: Optional parameters for :py:func:`scipy.optimize.least_squares`.
 
     Returns:
@@ -459,13 +463,16 @@ def fit_multiple_shooting(
 
     # Scale the continuity loss by the spread of the states of the initial model. This
     # must not depend on the parameters, else inflating the states reduces the loss.
-    x0s_all = jnp.concatenate((jnp.asarray(model.system.initial_state)[None], x0s))
-    xs_init, _ = jax.vmap(
-        lambda t, ucoeffs, x0: cast(Any, model)(
-            t=t, ucoeffs=ucoeffs, initial_state=x0, throw=False
-        )
-    )(ts, ucoeffs, x0s_all)
-    std_x = _nonzero_std(xs_init, axis=(0, 1))
+    if state_scale is None:
+        x0s_all = jnp.concatenate((jnp.asarray(model.system.initial_state)[None], x0s))
+        xs_init, _ = jax.vmap(
+            lambda t, ucoeffs, x0: cast(Any, model)(
+                t=t, ucoeffs=ucoeffs, initial_state=x0, throw=False
+            )
+        )(ts, ucoeffs, x0s_all)
+        std_x = _nonzero_std(xs_init, axis=(0, 1))
+    else:
+        std_x = np.asarray(state_scale)
 
     # See `fit_least_squares`.
     throw = kwargs.get("method") == "lm"
