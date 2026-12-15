@@ -862,3 +862,14 @@ def test_fit_discrete_model_on_batch():
     _, ys = jax.vmap(Map(DiscreteSystem(0.9)))(ts, us)
     res = fit_least_squares(Map(DiscreteSystem(0.5)), ts, ys, us, batched=True)
     npt.assert_allclose(res.result.system.a, 0.9, rtol=1e-6)
+
+
+def test_fit_multiple_shooting_with_initial_segment_states():
+    t = jnp.linspace(0, 10, 101)
+    model = Flow(LotkaVolterra(alpha=1.0, beta=1.0, gamma=1.5, delta=2.0))
+    x, y = model(t)
+    res = fit_multiple_shooting(model, t, y, num_shots=4, x0s=x[25:76:25], max_nfev=1)
+    npt.assert_allclose(res.fun, 0, atol=1e-6)
+    npt.assert_allclose(res.x0s, x[:76:25])
+    with pytest.raises(ValueError, match="x0s must have shape"):
+        fit_multiple_shooting(model, t, y, num_shots=4, x0s=x[:76:25])

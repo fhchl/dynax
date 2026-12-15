@@ -387,6 +387,7 @@ def fit_multiple_shooting(
     num_shots: int = 1,
     continuity_penalty: float = 0.1,
     state_scale: Optional[ArrayLike] = None,
+    x0s: Optional[ArrayLike] = None,
     **kwargs,
 ) -> OptimizeResult:
     """Fit evolution model with multiple shooting.
@@ -411,6 +412,9 @@ def fit_multiple_shooting(
             Defaults to the standard deviation of the states of the segments simulated
             with the initial model. Set it if the initial model is unstable, as the
             continuity penalty is effectively disabled for huge scales.
+        x0s: Initial guess for the initial states of all segments but the first, with
+            shape `(num_shots - 1,) + initial_state.shape`. Defaults to zeros. To
+            continue from a previous result `res`, pass `res.x0s[1:]`.
         kwargs: Optional parameters for :py:func:`scipy.optimize.least_squares`.
 
     Returns:
@@ -457,15 +461,22 @@ def fit_multiple_shooting(
     t = t[:num_samples]
     y = y[:num_samples]
 
-    n_states = len(model.system.initial_state)
-
     # TODO: use numpy for everything that is not jitted
     # Divide signals into segments.
     ts = _moving_window(t, num_samples_per_segment, num_samples_per_segment - 1)
     ys = _moving_window(y, num_samples_per_segment, num_samples_per_segment - 1)
-    # Don't start from states simulated with the initial model: without discontinuities
-    # the optimizer tends to end up in the same local minima as single shooting.
-    x0s = np.zeros((num_shots - 1, n_states))
+    # By default, don't start from states simulated with the initial model: without
+    # discontinuities the optimizer tends to end up in the same local minima as single
+    # shooting.
+    x0s_shape = (num_shots - 1,) + np.shape(model.system.initial_state)
+    if x0s is None:
+        x0s = np.zeros(x0s_shape)
+    else:
+        x0s = np.asarray(x0s, dtype=float)
+        if x0s.shape != x0s_shape:
+            raise ValueError(
+                f"x0s must have shape {x0s_shape}, but has shape {x0s.shape}."
+            )
 
     us: Array | None = None
     uin: Array | None = None  # input as passed to _simulate
@@ -486,8 +497,8 @@ def fit_multiple_shooting(
     init_params, unravel_params = ravel_pytree((x0s, model_params))
 
     state_bounds = (
-        np.array((num_shots - 1) * n_states * [-np.inf]),
-        np.array((num_shots - 1) * n_states * [np.inf]),
+        np.full(x0s.size, -np.inf),
+        np.full(x0s.size, np.inf),
     )
     bounds = (
         np.concatenate((state_bounds[0], param_bounds[0])),
@@ -498,7 +509,9 @@ def fit_multiple_shooting(
     # Scale the continuity loss by the spread of the states of the initial model. This
     # must not depend on the parameters, else inflating the states reduces the loss.
     if state_scale is None:
-        x0s_all = jnp.concatenate((jnp.asarray(model.system.initial_state)[None], x0s))
+        x0s_all = jnp.concatenate(
+            (jnp.asarray(model.system.initial_state)[None], jnp.asarray(x0s))
+        )
         xs_init, _ = jax.vmap(lambda t, u, x0: _simulate(model, t, u, x0, throw=False))(
             ts, uin, x0s_all
         )
@@ -530,9 +543,11 @@ def fit_multiple_shooting(
     kwargs.setdefault("x_scale", False)
     res = _least_squares(residuals, init_params, bounds, verbose_mse=False, **kwargs)
 
-    x0s, model_params = unravel_params(res.x)
+    fitted_x0s, model_params = unravel_params(res.x)
     res.result = unravel_model(model_params)
-    res.x0s = jnp.concatenate((res.result.system.initial_state[None], x0s), axis=0)
+    res.x0s = jnp.concatenate(
+        (res.result.system.initial_state[None], fitted_x0s), axis=0
+    )
     res.ts = np.asarray(ts)
     res.ts0 = np.asarray(ts0)
 
