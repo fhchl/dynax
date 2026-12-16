@@ -21,12 +21,11 @@ from scipy.optimize import least_squares, OptimizeResult
 
 # Private scipy API, see the docs of least_squares for the semantics.
 from scipy.optimize._lsq.least_squares import construct_loss_function
-from scipy.optimize._optimize import MemoizeJac
 
 from .custom_types import Array, ArrayLike
 from .evolution import AbstractEvolution, Flow
 from .system import AbstractSystem
-from .util import broadcast_right, mse, nmse, nrmse, value_and_jacfwd
+from .util import broadcast_right, mse, nmse, nrmse
 
 
 def _get_bounds(module: eqx.Module) -> tuple[np.ndarray, np.ndarray]:
@@ -122,6 +121,18 @@ def _compute_covariance(
     return pcov
 
 
+def _jacfwd(fun: Callable[[Array], Array], x: Array) -> Array:
+    """Forward-mode Jacobian, with the columns computed in parallel on all devices.
+
+    `x` must not be committed to a single device, as `least_squares` ensures by passing
+    NumPy arrays.
+    """
+    mesh = jax.sharding.Mesh(np.array(jax.local_devices()), ("columns",))
+    sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec("columns"))
+    basis = jax.lax.with_sharding_constraint(jnp.eye(x.size, dtype=x.dtype), sharding)
+    return jax.vmap(lambda v: jax.jvp(fun, (x,), (v,))[1], out_axes=1)(basis)
+
+
 def _least_squares(
     fun_: Callable[[Array], Array],
     init_params: Array,
@@ -161,8 +172,10 @@ def _least_squares(
         wrapped = lambda params: _scale_base(params * norm)
         bounds = (bounds[0] / norm, bounds[1] / norm)
 
-    fun = MemoizeJac(eqx.filter_jit(lambda x: value_and_jacfwd(wrapped, x)))
-    jac = fun.derivative
+    # The Jacobian is much more expensive than the residuals and only needed for
+    # accepted steps, so don't compute it together with the residuals.
+    fun = eqx.filter_jit(wrapped)
+    jac = eqx.filter_jit(lambda x: _jacfwd(wrapped, x))
     try:
         res = least_squares(
             fun,
@@ -215,7 +228,14 @@ def _simulate(
     """Simulate model. For a `Flow`, `u` holds the spline coefficients of the input."""
     if isinstance(model, Flow):
         ucoeffs = cast(Any, u)
-        return model(t, ucoeffs=ucoeffs, initial_state=initial_state, throw=throw)
+        # The fits differentiate the solution in forward mode.
+        return model(
+            t,
+            ucoeffs=ucoeffs,
+            initial_state=initial_state,
+            throw=throw,
+            adjoint=dfx.ForwardMode(),
+        )
     return model(t, u, initial_state)
 
 
@@ -233,7 +253,7 @@ def ravel_and_bounds(pytree):
     bounds = _get_bounds(params)
 
     def unravel(params_flat: np.ndarray):
-        params = _unravel(params_flat)
+        params = _unravel(jnp.asarray(params_flat))
         pytree = eqx.combine(params, static)
         return pytree
 
@@ -256,6 +276,10 @@ def fit_least_squares(
     """Fit evolution model with regularized, box-constrained nonlinear least-squares.
 
     For an example, see :ref:`example-fit-ode`.
+
+    The columns of the Jacobian are computed in parallel on all JAX devices. On CPU,
+    JAX uses a single device by default; to use e.g. 4 cores, set the environment
+    variable `XLA_FLAGS=--xla_force_host_platform_device_count=4` before JAX starts.
 
     Args:
         model: A concrete evolution object.

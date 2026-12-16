@@ -1,5 +1,4 @@
 import dataclasses
-import functools
 from typing import Any, Callable, Literal
 
 import equinox
@@ -9,24 +8,6 @@ import numpy as np
 import wadler_lindig as wl
 
 from .custom_types import Array, ArrayLike, Scalar
-
-
-def value_and_jacfwd(fun: Callable, x: Array) -> tuple[Array, Array]:
-    """Evaluate `fun` and its forward-mode Jacobian at `x`.
-
-    Args:
-        fun: Function whose Jacobian is to be computed.
-        x: Point at which function and Jacobian is evaluated.
-
-    Returns:
-        Tuple `(y, jac)` of the function value and Jacobian matrix at `x`.
-
-    From this `issue <https://github.com/google/jax/pull/762#issuecomment-1002267121>`_.
-    """
-    pushfwd = functools.partial(jax.jvp, fun, (x,))
-    basis = jnp.eye(x.size, dtype=x.dtype)
-    y, jac = jax.vmap(pushfwd, out_axes=(None, 1))((basis,))
-    return y, jac
 
 
 def value_and_jacrev(fun: Callable, x: Array) -> tuple[Array, Array]:
