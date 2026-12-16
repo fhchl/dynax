@@ -63,6 +63,45 @@ def _key_paths(tree: Any, root: str = "tree") -> list[str]:
     return [f"{root}{jtu.keystr(kp)}" for kp, _ in flattened]
 
 
+def _pinv_and_null_space(
+    jac: np.ndarray, n_nuisance: int = 0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return a generalized inverse of `JᵀJ` and the null space of the Jacobian `J`.
+
+    The generalized inverse is the inverse if `J` has full column rank. The parameters
+    that contribute to the null space are not identifiable. The first
+    `n_nuisance` parameters are unknown, but not of interest: the null space and the
+    mask of unidentifiable parameters only cover the others.
+
+    Returns:
+        The generalized inverse, a mask of the unidentifiable parameters, and a basis of
+        the null space with columns of unit length.
+
+    """
+    rsize, xsize = jac.shape
+    # Zero rows don't change the result, but give a singular value for every parameter.
+    jac = np.pad(jac, ((0, max(xsize - rsize, 0)), (0, 0)))
+    # Normalize columns, so that the rank does not depend on the units of the
+    # parameters. The threshold for the rank is the same as in scipy's curve_fit.
+    scale = np.linalg.norm(jac, axis=0)
+    scale = np.where(scale > 0, scale, 1)
+    _, sv, vt = np.linalg.svd(jac / scale, full_matrices=False)
+    in_null = sv <= np.finfo(float).eps * max(rsize, xsize) * sv[0]
+    basis = vt[~in_null].T / sv[~in_null]
+    pinv = (basis @ basis.T) / np.outer(scale, scale)
+
+    # Project the null space onto the parameters of interest. The tolerance ignores
+    # round-off errors in the singular vectors.
+    tol = 1e-6
+    u, s, _ = np.linalg.svd(vt[in_null, n_nuisance:].T, full_matrices=False)
+    null = u[:, s > tol]
+    unidentifiable = np.any(np.abs(null) > tol, axis=1)
+    null[~unidentifiable] = 0
+    null = null / scale[n_nuisance:, None]
+    null = null / np.linalg.norm(null, axis=0)
+    return pinv, unidentifiable, null
+
+
 def _compute_covariance(
     jac,
     cost,
@@ -94,21 +133,8 @@ def _compute_covariance(
         )
         return np.full((xsize, xsize), np.inf)
 
-    # Zero rows don't change the result, but give a singular value for every parameter.
-    jac = np.pad(jac, ((0, max(xsize - len(jac), 0)), (0, 0)))
-    # Normalize columns, so that the rank does not depend on the units of the
-    # parameters. The threshold for the rank is the same as in scipy's curve_fit.
-    scale = np.linalg.norm(jac, axis=0)
-    scale = np.where(scale > 0, scale, 1)
-    _, sv, vt = np.linalg.svd(jac / scale, full_matrices=False)
-    in_null = sv <= np.finfo(float).eps * max(rsize, xsize) * sv[0]
-    basis = vt[~in_null].T / sv[~in_null]
-    pcov = s_sq * (basis @ basis.T) / np.outer(scale, scale)
-    null_basis = vt[in_null].T
-
-    # Parameters that contribute to the null space are not identifiable. The tolerance
-    # ignores round-off errors in the eigenvectors.
-    unidentifiable = np.any(np.abs(null_basis) > 1e-6, axis=1)
+    pinv, unidentifiable, _ = _pinv_and_null_space(jac)
+    pcov = s_sq * pinv
     if unidentifiable.any():
         pcov[unidentifiable, :] = np.inf
         pcov[:, unidentifiable] = np.inf

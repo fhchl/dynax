@@ -10,5 +10,6 @@ API documentation
     dynax.evolution
     dynax.linearize
     dynax.derivative
+    dynax.ident
     dynax.interpolation
     dynax.util
