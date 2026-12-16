@@ -19,52 +19,93 @@ from .system import (
     LinearSystem,
     static_field,
 )
+from .util import dim2shape
+
+
+def _channels(sys: AbstractSystem, output: Optional[int]) -> list:
+    # Indices of the scalar output channels; `()` indexes a scalar output.
+    if output is not None:
+        return [output]
+    if sys.n_outputs == "scalar":
+        return [()]
+    return list(range(sys.n_outputs))
+
+
+def _channel(fn: Callable[[Array], Array], idx) -> Callable[[Array], Array]:
+    return lambda x: jnp.asarray(fn(x))[idx]
+
+
+def _LgLfh(
+    sys: AbstractControlAffine, h: Callable[[Array], Array], n: int
+) -> Callable[[Array], Array]:
+    # Row L_g L_f^{n-1} h of the decoupling matrix (a scalar for a scalar input).
+    Lfh = lie_derivative(sys.f, h, n - 1)
+    return lambda x: jax.grad(Lfh)(x) @ sys.g(x)
 
 
 def relative_degree(
     sys: AbstractControlAffine, xs: ArrayLike, output: Optional[int] = None
-) -> int:
-    """Estimate the relative degree of a SISO control-affine system.
+) -> int | tuple[int, ...]:
+    """Estimate the (vector) relative degree of a control-affine system.
 
-    Tests that the Lie derivatives of the output are zero exactly up but not including
-    to the relative-degree'th order for each state in `xs`.
+    For each output :math:`h_i`, the relative degree :math:`r_i` is the smallest
+    :math:`r` for which :math:`L_g L_f^{r-1} h_i` is nonzero for every state in `xs`,
+    where :math:`r = 0` tests the feedthrough :math:`i(x)`. For multiple outputs, the
+    decoupling matrix with rows :math:`L_g L_f^{r_i-1} h_i` must also have full row
+    rank for every state in `xs`.
 
     Args:
-        sys: Continous time control-affine system with well defined relative degree and
-            single input and output.
+        sys: Continous time control-affine system with well defined relative degree.
         xs: Samples of the state space stacked along the first axis.
-        output: Optional index of the output if `sys` has multiple outputs.
+        output: Optional index of a single output to consider.
 
     Returns:
-        Estimated relative degree of the system.
+        Relative degree of `sys`, or a tuple of relative degrees, one per output, if
+        `sys` has more than one output and `output` is None.
+
+    Raises:
+        ValueError: If `sys` has more outputs than inputs and `output` is None.
+        RuntimeError: If the relative degree is ill-defined on `xs`.
 
     """
     xs = jnp.asarray(xs)
+    channels = _channels(sys, output)
+    feedthrough = lambda x: jnp.broadcast_to(
+        sys.i(x), jnp.shape(sys.h(x)) + dim2shape(sys.n_inputs)
+    )
 
-    if sys.n_inputs not in ["scalar", 1]:
-        raise ValueError("System must be single input.")
-    if output is None:
-        # Make sure system has single output
-        if sys.n_outputs not in ["scalar", 1]:
-            raise ValueError(f"Output is None, but system has {sys.n_outputs} outputs.")
-        h = sys.h
-    else:
-        h = lambda *args, **kwargs: sys.h(*args, **kwargs)[output]
+    n_inputs = 1 if sys.n_inputs == "scalar" else sys.n_inputs
+    if len(channels) > n_inputs:
+        raise ValueError(
+            f"sys has {len(channels)} outputs but only {n_inputs} inputs. "
+            "Select a single output with `output`."
+        )
 
-    max_reldeg = jnp.size(sys.initial_state)
-    for n in range(0, max_reldeg + 1):
-        if n == 0:
-            res = jax.vmap(sys.i)(xs)
+    reldegs, rows = [], []
+    for idx in channels:
+        h = _channel(sys.h, idx)
+        for n in range(jnp.size(sys.initial_state) + 1):
+            if n == 0:
+                row = jax.vmap(_channel(feedthrough, idx))(xs)
+            else:
+                row = jax.vmap(_LgLfh(sys, h, n))(xs)
+            nonzero = np.any(np.reshape(row, (len(xs), -1)) != 0, axis=1)
+            if np.all(nonzero):
+                reldegs.append(n)
+                rows.append(np.reshape(row, (len(xs), -1)))
+                break
         else:
-            LgLfn1h = lie_derivative(sys.g, lie_derivative(sys.f, h, n - 1))
-            res = jax.vmap(LgLfn1h)(xs)
+            raise RuntimeError("sys has ill-defined relative degree.")
 
-        if np.all(res == 0.0):
-            continue
-        elif np.all(res != 0.0):
-            return n
+    if len(channels) == 1:
+        return reldegs[0]
 
-    raise RuntimeError("sys has ill-defined relative degree.")
+    decoupling = np.stack(rows, axis=1)
+    if not np.all(np.linalg.matrix_rank(decoupling) == len(channels)):
+        raise RuntimeError(
+            "sys has ill-defined relative degree: its decoupling matrix is singular."
+        )
+    return tuple(reldegs)
 
 
 # TODO: remove?
@@ -78,87 +119,113 @@ def is_controllable(A, B) -> bool:
 # TODO: Adapt to general nonlinear reference system.
 def input_output_linearize(
     sys: AbstractControlAffine,
-    reldeg: int,
+    reldeg: int | Sequence[int],
     ref: LinearSystem,
     output: Optional[int] = None,
     asymptotic: Optional[Sequence] = None,
     reg: Optional[float] = None,
 ) -> Callable[[Array, Array, Array | float], Array]:
-    """Construct an input-output linearizing feedback law.
+    r"""Construct an input-output linearizing feedback law.
+
+    For :math:`m` inputs and outputs with relative degrees :math:`r_i`, the law is
+
+    .. math::
+
+        u = β(x)^{-1} (y_{ref}^{(r)} - α(x)),
+
+    with the decoupling matrix :math:`β_{ij} = L_{g_j} L_f^{r_i-1} h_i` and
+    :math:`α_i = L_f^{r_i} h_i`, see :cite:p:`sastry2013nonlinear`.
 
     Args:
         sys: Continous time control-affine system with well defined relative degree and
-            single input and output.
+            as many (selected) outputs as inputs.
         reldeg: Relative degree of `sys` and lower bound of relative degree of `ref`.
-        ref: Linear target system with single input and output.
-        output: Optional index of the output if `sys` has multiple outputs.
+            A sequence with one relative degree per output for multiple outputs, as
+            returned by :py:func:`relative_degree`. Each output of `ref` must have at
+            least the relative degree of the same output of `sys`.
+        ref: Linear target system with the same number of inputs and outputs as `sys`.
+        output: Optional index of the output if `sys` has multiple outputs but a
+            single input.
         asymptotic: If `None`, compute the exactly linearizing law. Otherwise, compute
-            an asymptotically linearizing law. Then `asymptotic` is interpreted as the
-            sequence of length `reldeg` of coefficients of the characteristic polynomial
-            of the tracking error system.
-        reg: Regularization parameter that controls the linearization effort. Only
-            effective if asymptotic is not `None`.
+            an asymptotically linearizing law. Then `asymptotic` is the sequence
+            :math:`(a_0, ..., a_{r-1})` of length `reldeg` that sets the tracking error
+            dynamics :math:`e^{(r)} + a_{r-1} e^{(r-1)} + ... + a_0 e = 0`, which must
+            be Hurwitz. If `reldeg` is a sequence, a sequence of such sequences, one
+            per output.
+        reg: Tikhonov regularization parameter that limits the linearization effort by
+            replacing :math:`β^{-1}` with :math:`(β^Tβ + reg I)^{-1} β^T`.
 
     Returns:
         Feedback law `u = u(x, z, v)` that input-output linearizes the system.
 
     """
-    assert sys.n_inputs == ref.n_inputs, "systems have same input dimension"
-    assert sys.n_inputs in [1, "scalar"]
-
-    if output is None:
-        assert sys.n_outputs == ref.n_outputs, "systems must have same output dimension"
-        assert sys.n_outputs in [1, "scalar"]
-        h = sys.h
-        A, b, c = ref.A, ref.B, ref.C
-    else:
-        h = lambda x, t=None: sys.h(x)[output]
-        A, b, c = ref.A, ref.B, ref.C[output]
-
-    Lfnh = lie_derivative(sys.f, h, reldeg)
-    LgLfnm1h = lie_derivative(sys.g, lie_derivative(sys.f, h, reldeg - 1))
-    cAn = c.dot(np.linalg.matrix_power(A, reldeg))
-    cAnm1b = c.dot(np.linalg.matrix_power(A, reldeg - 1)).dot(b)
-
+    if sys.n_inputs != ref.n_inputs:
+        raise ValueError("sys and ref must have the same number of inputs.")
+    if output is None and sys.n_outputs != ref.n_outputs:
+        raise ValueError("sys and ref must have the same number of outputs.")
+    channels = _channels(sys, output)
+    n_inputs = 1 if sys.n_inputs == "scalar" else sys.n_inputs
+    if len(channels) != n_inputs:
+        raise ValueError(
+            f"sys must have as many outputs as inputs, but has {len(channels)} "
+            f"outputs and {n_inputs} inputs."
+        )
+    reldegs = list(reldeg) if isinstance(reldeg, Sequence) else [reldeg]
+    if len(reldegs) != len(channels):
+        raise ValueError(f"reldeg must have {len(channels)} entries, one per output.")
+    if any(r < 1 for r in reldegs):
+        raise ValueError("Relative degrees must be at least 1.")
     if asymptotic is None:
-
-        def feedbacklaw(x: Array, z: Array, v: Array | float) -> Array:
-            y_reldeg_ref = cAn.dot(z) + cAnm1b * v
-            y_reldeg = Lfnh(x)
-            out = (y_reldeg_ref - y_reldeg) / LgLfnm1h(x)
-            return out if sys.n_inputs != "scalar" else out.squeeze()
-
+        alphass = [[] for _ in reldegs]
     else:
-        if len(asymptotic) != reldeg:
-            raise ValueError(
-                f"asymptotic must be of length {reldeg=} but, {len(asymptotic)=}"
-            )
+        alphass = list(asymptotic) if isinstance(reldeg, Sequence) else [asymptotic]
+        if len(alphass) != len(reldegs):
+            raise ValueError(f"asymptotic must have {len(reldegs)} entries.")
+        for r, alphas in zip(reldegs, alphass, strict=True):
+            if len(alphas) != r:
+                raise ValueError(
+                    f"asymptotic must be of length {r=} but, {len(alphas)=}"
+                )
+            if not np.all(np.real(np.roots(np.concatenate(([1], alphas[::-1])))) <= 0):
+                raise ValueError("Polynomial must be Hurwitz")
 
-        coeffs = np.concatenate(([1], asymptotic))
-        if not np.all(np.real(np.roots(coeffs)) <= 0):
-            raise ValueError("Polynomial must be Hurwitz")
-
-        alphas = asymptotic
-
-        cAis = [c.dot(np.linalg.matrix_power(A, i)) for i in range(reldeg)]
-        Lfihs = [lie_derivative(sys.f, h, i) for i in range(reldeg)]
-
-        def feedbacklaw(x: Array, z: Array, v: Array | float) -> Array:
-            y_reldeg_ref = cAn.dot(z) + cAnm1b * v
-            y_reldeg = Lfnh(x)
-            ae0s = jnp.array(
+    A, B = ref.A, ref.B
+    laws = []
+    for idx, r, alphas in zip(channels, reldegs, alphass, strict=True):
+        h = _channel(sys.h, idx)
+        c = ref.C[idx]
+        laws.append(
+            (
+                lie_derivative(sys.f, h, r),
+                _LgLfh(sys, h, r),
+                c.dot(np.linalg.matrix_power(A, r)),
+                c.dot(np.linalg.matrix_power(A, r - 1)).dot(B),
+                # Tracking-error terms of the asymptotic law; empty for the exact law.
                 [
-                    ai * (cAi.dot(z) - Lfih(x))
-                    for ai, Lfih, cAi in zip(alphas, Lfihs, cAis, strict=True)
-                ]
+                    (
+                        a,
+                        c.dot(np.linalg.matrix_power(A, k)),
+                        lie_derivative(sys.f, h, k),
+                    )
+                    for k, a in enumerate(alphas)
+                ],
             )
-            error = y_reldeg_ref - y_reldeg + jnp.sum(ae0s)
-            if reg is None:
-                out = error / LgLfnm1h(x)
-            else:
-                l = LgLfnm1h(x)
-                out = error * l / (l + reg)
-            return out if sys.n_inputs != "scalar" else out.squeeze()
+        )
+
+    def feedbacklaw(x: Array, z: Array, v: Array | float) -> Array:
+        errors, rows = [], []
+        for Lfrh, LgLfh, cAr, cAr1B, terms in laws:
+            error = cAr.dot(z) + jnp.dot(cAr1B, v) - Lfrh(x)
+            for a, cAk, Lfkh in terms:
+                error += a * (cAk.dot(z) - Lfkh(x))
+            errors.append(error)
+            rows.append(jnp.atleast_1d(LgLfh(x)))
+        e, beta = jnp.stack(errors), jnp.stack(rows)
+        if reg is None:
+            u = jnp.linalg.solve(beta, e)
+        else:
+            u = jnp.linalg.solve(beta.T @ beta + reg * jnp.eye(n_inputs), beta.T @ e)
+        return u[0] if sys.n_inputs == "scalar" else u
 
     return feedbacklaw
 
@@ -372,9 +439,10 @@ class LinearizingSystem(DynamicStateFeedbackSystem):
 
     Args:
         sys: Continous time control-affine system with well defined relative degree and
-            single input and output.
-        ref: Linear target system with single input and output.
-        reldeg: Relative degree of `sys` and lower bound of relative degree of `ref`.
+            as many outputs as inputs.
+        ref: Linear target system with the same number of inputs and outputs as `sys`.
+        reldeg: Relative degree of `sys` and lower bound of relative degree of `ref`,
+            one per output for multiple outputs.
         fb_kwargs: Additional keyword arguments passed to
             :py:func:`input_output_linearize`.
 
@@ -384,7 +452,7 @@ class LinearizingSystem(DynamicStateFeedbackSystem):
         self,
         sys: AbstractControlAffine,
         ref: LinearSystem,
-        reldeg: int,
+        reldeg: int | Sequence[int],
         **fb_kwargs,
     ):
         v = input_output_linearize(sys, reldeg, ref, **fb_kwargs)
@@ -394,5 +462,5 @@ class LinearizingSystem(DynamicStateFeedbackSystem):
         self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
     ) -> Array:
         x, z = self._unpack_states(x)
-        v = self._v(x, z, u if u is not None else jnp.zeros(()))
+        v = self._v(x, z, u if u is not None else jnp.zeros(dim2shape(self.n_inputs)))
         return v

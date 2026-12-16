@@ -1,6 +1,7 @@
 import jax.numpy as jnp
 import numpy as np
 import numpy.testing as npt
+import pytest
 
 from dynax import (
     AbstractControlAffine,
@@ -15,7 +16,7 @@ from dynax import (
     relative_degree,
 )
 from dynax.custom_types import Array, FloatScalarLike
-from dynax.example_models import NonlinearDrag, Sastry9_9
+from dynax.example_models import NonlinearDrag, Sastry9_9, TwoLinkArm, Unicycle
 from dynax.linearize import (
     is_controllable,
 )
@@ -166,7 +167,6 @@ def test_input_output_linearize_multiple_outputs():
     sys = SpringMassDamperWithOutput(out=[0, 1])  # type: ignore[arg-type]
     ref = sys.linearize()
     for out_idx in range(2):
-        out_idx = 1
         xs = jnp.asarray(np.random.normal(size=(100,) + sys.initial_state.shape))
         reldeg = relative_degree(sys, xs, output=out_idx)
         feedbacklaw = input_output_linearize(sys, reldeg, ref, output=out_idx)
@@ -176,6 +176,88 @@ def test_input_output_linearize_multiple_outputs():
         y_ref = Flow(ref)(t, u)[1]
         y = Flow(feedback_sys)(t, u)[1]
         npt.assert_allclose(y_ref[:, out_idx], y[:, out_idx], rtol=1e-04, atol=1e-06)
+
+
+def test_relative_degree_mimo():
+    xs = jnp.asarray(np.random.normal(size=(100, 4)))
+    assert relative_degree(TwoLinkArm(), xs) == (2, 2)
+    assert relative_degree(TwoLinkArm(), xs, output=1) == 2
+
+    xs = jnp.asarray(np.random.normal(size=(100, 3)))
+    assert relative_degree(Unicycle(), xs) == (1, 1)
+    # Observed at the wheel axle, the decoupling matrix is singular.
+    with pytest.raises(RuntimeError, match="singular"):
+        relative_degree(Unicycle(offset=0.0), xs)
+
+    # Two outputs cannot be decoupled with a single input.
+    xs = jnp.asarray(np.random.normal(size=(100, 2)))
+    with pytest.raises(ValueError, match="output"):
+        relative_degree(SpringMassDamperWithOutput(out=[0, 1]), xs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("sys", [TwoLinkArm(), Unicycle()], ids=type)
+def test_input_output_linearize_mimo(sys):
+    """Feedback linearized MIMO system equals system linearized around x0."""
+    ref = sys.linearize()
+    xs = jnp.asarray(np.random.normal(size=(100,) + sys.initial_state.shape))
+    feedbacklaw = input_output_linearize(sys, relative_degree(sys, xs), ref)
+    feedback_sys = DynamicStateFeedbackSystem(sys, ref, feedbacklaw)
+    t = jnp.linspace(0, 2, 200)
+    # Large enough to leave the linear regime of both systems.
+    u = 5 * jnp.stack([jnp.sin(2 * t), jnp.cos(3 * t)], axis=1)
+    _, y_ref = Flow(ref)(t, u)
+    _, y = Flow(feedback_sys)(t, u)
+    _, y_open = Flow(sys)(t, u)
+    assert not np.allclose(y_open - y_open[0], y_ref, atol=1e-2)
+    # Linearization drops the constant output offset h(x0).
+    npt.assert_allclose(y - y[0], y_ref, rtol=1e-4, atol=1e-6)
+
+
+def test_input_output_linearize_reg():
+    """Regularization reg -> 0 recovers the exact law."""
+    sys = TwoLinkArm()
+    ref = sys.linearize()
+    exact = input_output_linearize(sys, (2, 2), ref)
+    regularized = input_output_linearize(sys, (2, 2), ref, reg=1e-12)
+    x, z, v = np.random.normal(size=(3, 4))
+    npt.assert_allclose(exact(x, z, v[:2]), regularized(x, z, v[:2]), rtol=1e-6)
+
+    sys = NonlinearDrag(r=1.0, r2=5.0, k=1.0, m=0.1)
+    ref = sys.linearize()
+    exact = input_output_linearize(sys, 2, ref)
+    regularized = input_output_linearize(sys, 2, ref, reg=1e-12)
+    x, z = np.random.normal(size=(2, 2))
+    npt.assert_allclose(exact(x, z, 1.0), regularized(x, z, 1.0), rtol=1e-6)
+
+    # With decoupling gain b = 1/m, the effort shrinks by b² / (b² + reg).
+    regularized = input_output_linearize(sys, 2, ref, reg=100.0)
+    npt.assert_allclose(regularized(x, z, 1.0), exact(x, z, 1.0) / 2, rtol=1e-6)
+
+
+def test_input_output_linearize_asymptotic_hurwitz():
+    """Coefficients a_k multiply the k-th derivative of the tracking error."""
+    sys = Sastry9_9()
+    ref = sys.linearize()
+    # e''' + 10 e'' + e' + e is Hurwitz, e''' + e'' + e' + 10 e is not.
+    input_output_linearize(sys, 3, ref, asymptotic=[1.0, 1.0, 10.0])
+    with pytest.raises(ValueError, match="Hurwitz"):
+        input_output_linearize(sys, 3, ref, asymptotic=[10.0, 1.0, 1.0])
+
+
+def test_input_output_linearize_mimo_asymptotic():
+    """Asymptotic law converges to the reference from a wrong initial state."""
+    sys = TwoLinkArm(initial_state=np.array([0.5, -0.5, 0.0, 0.0]))
+    ref = sys.linearize(x0=jnp.zeros(4))
+    feedbacklaw = input_output_linearize(
+        sys, (2, 2), ref, asymptotic=[[25.0, 10.0], [25.0, 10.0]]
+    )
+    feedback_sys = DynamicStateFeedbackSystem(sys, ref, feedbacklaw)
+    t = jnp.linspace(0, 5, 500)
+    u = jnp.stack([jnp.sin(t), jnp.cos(t)], axis=1)
+    _, y_ref = Flow(ref)(t, u)
+    _, y = Flow(feedback_sys)(t, u)
+    assert np.abs(y[0] - y_ref[0]).max() > 0.4
+    npt.assert_allclose(y[-1], y_ref[-1], atol=1e-4)
 
 
 class Lee7_4_5(AbstractSystem):

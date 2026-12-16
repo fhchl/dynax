@@ -136,6 +136,109 @@ class Sastry9_9(AbstractControlAffine):
         return x[2]
 
 
+class TwoLinkArm(AbstractControlAffine):
+    r"""Planar two-link arm with point masses at the link ends, hanging in gravity.
+
+    .. math::
+
+        M(q) q'' + c(q, q') + b q' + G(q) &= τ \\
+                                         y &= q
+
+    The angle :math:`q_1` of the first link is measured from the downward vertical, the
+    angle :math:`q_2` of the second link relative to the first. The inputs are the joint
+    torques :math:`τ`. The decoupling matrix is :math:`M(q)^{-1}`.
+
+    """
+
+    m1: float = field(default=1.0)
+    """Mass at the end of link 1."""
+    m2: float = field(default=1.0)
+    """Mass at the end of link 2."""
+    l1: float = field(default=1.0)
+    """Length of link 1."""
+    l2: float = field(default=1.0)
+    """Length of link 2."""
+    b: float = field(default=0.5)
+    """Joint friction."""
+    gravity: float = field(default=9.81)
+    """Gravitational acceleration."""
+
+    initial_state: np.ndarray = static_field(default_factory=lambda: np.zeros(4))
+    n_inputs: int = 2
+
+    def _mass_matrix(self, q: Array) -> Array:
+        c2 = jnp.cos(q[1])
+        m12 = self.m2 * (self.l2**2 + self.l1 * self.l2 * c2)
+        m11 = self.m1 * self.l1**2 + self.m2 * self.l1**2 + self.m2 * self.l2**2
+        return jnp.array(
+            [
+                [m11 + 2 * self.m2 * self.l1 * self.l2 * c2, m12],
+                [m12, self.m2 * self.l2**2],
+            ]
+        )
+
+    def f(self, x: Array) -> Array:
+        q1, q2, dq1, dq2 = x
+        k = self.m2 * self.l1 * self.l2 * jnp.sin(q2)
+        coriolis = jnp.array([-k * (2 * dq1 * dq2 + dq2**2), k * dq1**2])
+        s12 = jnp.sin(q1 + q2)
+        gravity = self.gravity * jnp.array(
+            [
+                (self.m1 + self.m2) * self.l1 * jnp.sin(q1) + self.m2 * self.l2 * s12,
+                self.m2 * self.l2 * s12,
+            ]
+        )
+        dq = x[2:]
+        ddq = jnp.linalg.solve(
+            self._mass_matrix(x[:2]), -coriolis - self.b * dq - gravity
+        )
+        return jnp.concatenate([dq, ddq])
+
+    def g(self, x: Array) -> Array:
+        return jnp.concatenate(
+            [jnp.zeros((2, 2)), jnp.linalg.inv(self._mass_matrix(x[:2]))]
+        )
+
+    def h(self, x: Array) -> Array:
+        return x[:2]
+
+
+class Unicycle(AbstractControlAffine):
+    r"""Kinematic unicycle observed at a point ahead of its wheel axle.
+
+    .. math::
+
+        p_x' &= v \cos θ \\
+        p_y' &= v \sin θ \\
+        θ'   &= ω \\
+        y    &= (p_x + d \cos θ, p_y + d \sin θ)
+
+    The inputs are the forward speed :math:`v` and turn rate :math:`ω`. The decoupling
+    matrix has determinant :math:`d`: for :math:`d = 0`, i.e. observing the wheel axle,
+    the system cannot be input-output linearized by static feedback.
+
+    """
+
+    offset: float = field(default=0.5)
+    """Distance :math:`d` of the observed point ahead of the wheel axle."""
+
+    initial_state: np.ndarray = static_field(default_factory=lambda: np.zeros(3))
+    n_inputs: int = 2
+
+    def f(self, x: Array) -> Array:
+        return jnp.zeros(3)
+
+    def g(self, x: Array) -> Array:
+        theta = x[2]
+        return jnp.array([[jnp.cos(theta), 0.0], [jnp.sin(theta), 0.0], [0.0, 1.0]])
+
+    def h(self, x: Array) -> Array:
+        px, py, theta = x
+        return jnp.array(
+            [px + self.offset * jnp.cos(theta), py + self.offset * jnp.sin(theta)]
+        )
+
+
 class LotkaVolterra(AbstractSystem):
     r"""The notorious predator-prey model.
 
