@@ -9,7 +9,7 @@ dev = [
 
 [project]
 authors = [{email = "franz.heuchel@pm.me", name = "Franz M. Heuchel"}]
-dependencies = ["jax<=0.4.33", "diffrax<=0.6", "jaxtyping>=0.2.20"]
+dependencies = ["jax", "diffrax>=0.7", "equinox", "jaxtyping>=0.2.20", "wadler-lindig"]
 description = "Dynamical systems with JAX!"
 keywords = [
   "jax",

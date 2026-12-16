@@ -16,7 +16,7 @@ from diffrax import (
     ODETerm,
     SaveAt,
 )
-from equinox import filter_eval_shape, Module, static_field
+from equinox import field, filter_eval_shape, Module
 from jax import Array
 from jaxtyping import PyTree
 
@@ -63,13 +63,14 @@ class Flow(AbstractEvolution):
         system: Dynamical system.
         solver: Differential equation solver. Defaults to :py:class:`diffrax.Dopri5`.
         stepsize_controller: Stepsize controller. Defaults to
-            :py:class:`diffrax.ConstantStepSize`.
+            :py:class:`diffrax.ConstantStepSize`, which steps with the mean sample
+            spacing of `t`, so it assumes uniformly sampled times.
 
     """
 
-    solver: AbstractAdaptiveSolver = static_field(default_factory=Dopri5)
-    stepsize_controller: AbstractStepSizeController = static_field(
-        default_factory=ConstantStepSize
+    solver: AbstractAdaptiveSolver = field(static=True, default_factory=Dopri5)
+    stepsize_controller: AbstractStepSizeController = field(
+        static=True, default_factory=ConstantStepSize
     )
 
     def __call__(
@@ -148,8 +149,10 @@ class Flow(AbstractEvolution):
             saveat=SaveAt(ts=t),
             max_steps=50 * len(t),  # completely arbitrary number of steps
             adjoint=DirectAdjoint(),
+            # Diffrax divides [t0, t1] into ceil((t1 - t0) / dt0) steps. Computed like
+            # this, round-off can't add a step that misaligns steps and samples.
             dt0=(
-                t[1] - t[0]
+                (t[-1] - t[0]) / (len(t) - 1)
                 if isinstance(self.stepsize_controller, ConstantStepSize)
                 else None
             ),

@@ -1,10 +1,12 @@
+import dataclasses
 import functools
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 
 import equinox
 import jax
 import jax.numpy as jnp
 import numpy as np
+import wadler_lindig as wl
 
 from .custom_types import Array, ArrayLike, Scalar
 
@@ -68,42 +70,41 @@ def nrmse(
     return jnp.sqrt(nmse(target, prediction, axis))
 
 
-def monkeypatch_pretty_print():
-    from equinox._pretty_print import named_objs, bracketed, pp, dataclasses  # type: ignore # noqa
-
-    def _pformat_dataclass(obj, **kwargs):
-        def field_kind(field):
-            if field.metadata.get("static", False):
-                return "(static)"
-            elif constr := field.metadata.get("constrained", False):
-                return f"({constr[0]}: {constr[1]})"
-            return ""
-
-        objs = named_objs(
-            [
-                (
-                    field.name + field_kind(field),
-                    getattr(obj, field.name, "<uninitialised>"),
-                )
-                for field in dataclasses.fields(obj)
-                if field.repr
-            ],
-            **kwargs,
-        )
-        return bracketed(
-            name=pp.text(obj.__class__.__name__),
-            indent=kwargs["indent"],
-            objs=objs,
-            lbracket="(",
-            rbracket=")",
-        )
-
-    equinox._pretty_print._pformat_dataclass = _pformat_dataclass
-
-
 def pretty(tree):
-    """Return a pretty-formatted string representation of an equinox pytree."""
-    return equinox.tree_pformat(tree, short_arrays=False)
+    """Return a pretty-formatted string representation of an equinox pytree.
+
+    Unlike `repr`, arrays are shown in full and fields are marked as static or
+    constrained.
+    """
+
+    def custom(obj):
+        if not isinstance(obj, equinox.Module):
+            return None
+
+        def name(field):
+            if field.metadata.get("static", False):
+                return f"{field.name}(static)"
+            if constr := field.metadata.get("constrained", False):
+                return f"{field.name}({constr[0]}: {constr[1]})"
+            return field.name
+
+        pairs = [
+            (name(f), getattr(obj, f.name, "<uninitialised>"))
+            for f in dataclasses.fields(obj)
+            if f.repr
+        ]
+        return wl.bracketed(
+            begin=wl.TextDoc(f"{type(obj).__name__}("),
+            docs=wl.named_objs(pairs, **kwargs),
+            sep=wl.comma,
+            end=wl.TextDoc(")"),
+            indent=kwargs["indent"],
+        )
+
+    kwargs: dict[str, Any] = dict(
+        short_arrays=False, hide_defaults=False, custom=custom, indent=2
+    )
+    return wl.pformat(tree, **kwargs)
 
 
 def broadcast_right(arr, target):

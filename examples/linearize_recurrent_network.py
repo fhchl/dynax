@@ -34,7 +34,7 @@ class Recurrent(AbstractSystem):
 
 
 hidden_size = 3
-system = Recurrent(hidden_size=hidden_size, key=PRNGKey(0))
+system = Recurrent(hidden_size=hidden_size, key=PRNGKey(1))
 
 # A linear reference system.
 reference_system = LinearSystem(
