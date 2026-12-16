@@ -29,3 +29,11 @@ Fit a system with multiple shooting
 -----------------------------------
 
 .. literalinclude:: ../../examples/fit_multiple_shooting.py
+
+
+.. _example-identifiability:
+
+Check the identifiability of parameters
+---------------------------------------
+
+.. literalinclude:: ../../examples/identifiability.py

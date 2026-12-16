@@ -19,9 +19,10 @@ include:
 - estimation of linear ODE parameters via matching of frequency-response functions (`example <examples/fit_long_input.py>`_)
 - estimation from multiple experiments
 - estimation with a poor man's multiple shooting (`example <examples/fit_multiple_shooting.py>`_)
-- input-output linearization of continuous-time input affine systems (`example <examples/linearize_ode.py>`_)
+- input-output linearization of continuous-time input affine systems, also with multiple inputs and outputs (`example <examples/linearize_ode.py>`_, `MIMO example <examples/linearize_mimo.py>`_)
 - input-output linearization of discrete-time systems (`example <examples/linearize_recurrent_network.py>`_)
 - estimation of a system's relative-degree (`example <examples/linearize_recurrent_network.py>`_)
+- structural and practical identifiability analysis of ODE parameters (`example <examples/identifiability.py>`_)
 
 Documentation is on its way. Until then, have a look at the `example <examples>`_ and `test <tests>`_ folders or create an issue.
 
@@ -29,7 +30,7 @@ Documentation is on its way. Until then, have a look at the `example <examples>`
 Installing
 ----------
 
-Requires Python 3.10+, JAX 0.4.23+, Equinox 0.11+ and Diffrax 0.5+. With a
+Requires Python 3.10+ and Diffrax 0.7+. With a
 suitable version of jaxlib installed:
 
 ::
