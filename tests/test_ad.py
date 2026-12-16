@@ -52,3 +52,13 @@ def test_lie_derivative2():
             -(1 + 2 * x2) * np.exp(x2),
             rtol=1e-5,
         )
+
+
+def test_lie_derivatives_jet_high_order_and_vector_output():
+    # Cubic nonlinearity, so that orders above 3 depend on the series convention.
+    f = lambda x: jnp.array([x[1], -x[0] - 0.4 * x[1] - 0.7 * x[0] ** 3 + 1])
+    h = lambda x: jnp.array([x[0], x[0] * x[1]])
+    x = jnp.array([0.3, -0.2])
+    n = 6
+    expected = [lie_derivative(f, h, k)(x) for k in range(n + 1)]
+    npt.assert_allclose(lie_derivatives_jet(f, h, n)(x), expected, rtol=1e-10)

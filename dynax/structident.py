@@ -1,67 +1,76 @@
-# type: ignore
-
-# TODO: This is an old draft, update and test this file.
-# NOTE: extended_lie_derivative is not yet implemented in derivative.py;
-#       this module will fail to import until that function is added.
+"""Structural identifiability."""
 
 import jax
 import jax.numpy as jnp
 
-from .derivative import lie_derivative
+from .custom_types import Array, ArrayLike
+from .derivative import lie_derivatives_jet
+from .estimation import ravel_and_bounds
+from .system import AbstractSystem
+from .util import dim2shape
 
 
-def obs_ident_mat(sys, x0, u=None, t=None):
-    """Generalized observability-identifiability matrix for constant input.
+def obs_ident_mat(
+    sys: AbstractSystem,
+    x0: ArrayLike,
+    u: ArrayLike | None = None,
+    t: float = 0.0,
+) -> Array:
+    r"""Generalized observability-identifiability matrix.
 
-    Villaverde, 2017.
+    The free parameters are treated as constant states :math:`p` and the matrix
+    stacks the Jacobians of the Lie derivatives :math:`L_f^k h`,
+    :math:`k = 0, …, n_x + n_p - 1`, of the output with respect to :math:`x` and
+    :math:`p` (Villaverde et al., 2016). If it has full column rank, the system is
+    locally observable and its parameters are locally structurally identifiable. The
+    columns of a null space show which states and parameters can't be told apart.
+
+    Time-varying inputs are handled by treating the input and its derivatives as
+    further states (Karlsson et al., 2012). Derivatives of the input above those given
+    in `u` are assumed to be zero.
+
+    Evaluate the matrix at a generic point, e.g. a random one: at special points, such
+    as an equilibrium with zero input, identifiable parameters can seem unidentifiable.
+    For high orders, the rank decision in floating point is unreliable.
+
+    Args:
+        sys: The system, whose free parameters are ordered as in
+            :py:func:`dynax.estimation.ravel_and_bounds`.
+        x0: State at which the matrix is evaluated.
+        u: Input and its time derivatives at `t`, with the order of the derivative along
+            the first axis. Defaults to zero input.
+        t: Time at which the matrix is evaluated.
+
+    Returns:
+        Matrix with :math:`n_x + n_p` columns, the states first, and
+        :math:`(n_x + n_p) n_y` rows.
+
     """
-    params, treedef = jax.tree_util.tree_flatten(sys)
+    x0 = jnp.asarray(x0, dtype=float)
+    p0, _, unravel = ravel_and_bounds(sys)
+    if u is None:
+        u = jnp.zeros((1, *dim2shape(sys.n_inputs)))
+    u = jnp.asarray(u, dtype=float)
+    n_x, n_p, u_shape = x0.size, p0.size, u.shape
 
-    def f(x, p):
-        """Vector-field for augmented state vector xp = [x, p]."""
-        model = treedef.unflatten(p)
-        return model.vector_field(x, u, t)
+    # Augmented state z = [x, p, t, u, u', …]
+    z0 = jnp.concatenate((x0, p0, jnp.array([t]), u.ravel()))
 
-    def g(x, p):
-        """Output function for augmented state vector xp = [x, p]."""
-        model = treedef.unflatten(p)
-        return model.output(x, t)
+    def split(z):
+        x = z[:n_x]
+        model = unravel(z[n_x : n_x + n_p])
+        u = z[n_x + n_p + 1 :].reshape(u_shape)
+        return x, model, z[n_x + n_p], u
 
-    params = jnp.array(params)
-    O_i = jnp.vstack(
-        [
-            jnp.hstack(jax.jacfwd(lie_derivative(f, g, n), (0, 1))(x0, params))
-            for n in range(sys.n_states + sys.n_params)
-        ]
-    )
+    def f(z):
+        x, model, t, u = split(z)
+        dx = model.vector_field(x, u[0], t)
+        du = jnp.concatenate((u[1:], jnp.zeros_like(u[:1])))
+        return jnp.concatenate((dx, jnp.zeros(n_p), jnp.ones(1), du.ravel()))
 
-    return O_i
+    def h(z):
+        x, model, t, u = split(z)
+        return model.output(x, u[0], t)
 
-
-def extended_obs_ident_mat(sys, x0, u, t=None):
-    """Generalized observability-identifiability matrix for constant input.
-
-    Villaverde, 2017.
-    """
-    params, treedef = jax.tree_util.tree_flatten(sys)
-
-    def f(x, u, p):
-        """Vector-field for augmented state vector xp = [x, p]."""
-        model = treedef.unflatten(p)
-        return model.vector_field(x, u, t)
-
-    def g(x, p):
-        """Output function for augmented state vector xp = [x, p]."""
-        model = treedef.unflatten(p)
-        return model.output(x, t)
-
-    params = jnp.array(params)
-    u = jnp.array(u)
-    # TODO: extended_lie_derivative is not yet implemented; this function is broken.
-    lies = [
-        extended_lie_derivative(f, g, n)  # type: ignore[name-defined]  # noqa: F821
-        for n in range(sys.n_states + sys.n_params)
-    ]
-    grad_of_outputs = [jnp.hstack(jax.jacfwd(l, (0, 2))(x0, u, params)) for l in lies]
-    O_i = jnp.vstack(grad_of_outputs)
-    return O_i
+    jac = jax.jacfwd(lie_derivatives_jet(f, h, n_x + n_p - 1))(z0)
+    return jac.reshape(-1, z0.size)[:, : n_x + n_p]
