@@ -22,7 +22,7 @@ name = "dynax"
 readme = "README.rst"
 requires-python = ">=3.10"
 urls = {repository = "https://github.com/fhchl/dynax"}
-version = "0.1.1"
+version = "0.3"
 
 [project.optional-dependencies]
 dev = ["pytest", "jupyter", "matplotlib", "pre-commit", "ruff", "toml-sort", "pyright"]
