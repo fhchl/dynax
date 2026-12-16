@@ -1,0 +1,28 @@
+name: Docs
+
+on:
+  push:
+    branches: master
+  pull_request:
+    branches: master
+
+jobs:
+  build-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install pandoc for nbsphinx
+        run: sudo apt-get update && sudo apt-get install -y pandoc
+
+      - name: Install uv and set the Python version
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the project
+        run: uv sync
+
+      - name: Build the docs and fail on warnings
+        run: uv run sphinx-build -W --keep-going -b html docs/source docs/_build/html
