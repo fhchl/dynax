@@ -38,9 +38,18 @@ def _channel(fn: Callable[[Array], Array], idx) -> Callable[[Array], Array]:
 def _LgLfh(
     sys: AbstractControlAffine, h: Callable[[Array], Array], n: int
 ) -> Callable[[Array], Array]:
-    # Row L_g L_f^{n-1} h of the decoupling matrix (a scalar for a scalar input).
+    # Row L_g L_f^{n-1} h of the decoupling matrix (a scalar for a scalar input): the
+    # derivatives of L_f^{n-1} h along the columns of g, in forward mode. For several
+    # inputs, the columns are pushed through in parallel and share the evaluation at x.
     Lfh = lie_derivative(sys.f, h, n - 1)
-    return lambda x: jax.grad(Lfh)(x) @ sys.g(x)
+
+    def row(x: Array) -> Array:
+        g = sys.g(x)
+        if g.ndim == 1:
+            return jax.jvp(Lfh, (x,), (g,))[1]
+        return jax.vmap(lambda gj: jax.jvp(Lfh, (x,), (gj,))[1])(g.T)
+
+    return row
 
 
 def relative_degree(
@@ -221,7 +230,12 @@ def input_output_linearize(
             errors.append(error)
             rows.append(jnp.atleast_1d(LgLfh(x)))
         e, beta = jnp.stack(errors), jnp.stack(rows)
-        if reg is None:
+        if beta.shape == (1, 1):
+            # Single input and output. A division is many times faster than a linear
+            # solve, which matters as the law is evaluated at every solver step.
+            b = beta[0, 0]
+            u = e / b if reg is None else b * e / (b**2 + reg)
+        elif reg is None:
             u = jnp.linalg.solve(beta, e)
         else:
             u = jnp.linalg.solve(beta.T @ beta + reg * jnp.eye(n_inputs), beta.T @ e)

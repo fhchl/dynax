@@ -1,3 +1,4 @@
+import jax
 import jax.numpy as jnp
 import numpy as np
 import numpy.testing as npt
@@ -16,8 +17,11 @@ from dynax import (
     relative_degree,
 )
 from dynax.custom_types import Array, FloatScalarLike
+from dynax.derivative import lie_derivative
 from dynax.example_models import NonlinearDrag, Sastry9_9, TwoLinkArm, Unicycle
 from dynax.linearize import (
+    _channel,
+    _LgLfh,
     is_controllable,
 )
 from dynax.system import static_field
@@ -211,6 +215,22 @@ def test_input_output_linearize_mimo(sys):
     assert not np.allclose(y_open - y_open[0], y_ref, atol=1e-2)
     # Linearization drops the constant output offset h(x0).
     npt.assert_allclose(y - y[0], y_ref, rtol=1e-4, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "sys,reldeg",
+    [(NonlinearDrag(1.0, 5.0, 1.0, 0.1), 2), (TwoLinkArm(), 2), (Unicycle(), 1)],
+    ids=lambda p: type(p).__name__ if not isinstance(p, int) else str(p),
+)
+def test_decoupling_rows(sys, reldeg):
+    """Forward-mode rows equal the gradient of L_f^{r-1} h times g."""
+    xs = jnp.asarray(np.random.normal(size=(10,) + sys.initial_state.shape))
+    for idx in [()] if sys.n_outputs == "scalar" else range(sys.n_outputs):
+        h = _channel(sys.h, idx)
+        Lfh = lie_derivative(sys.f, h, reldeg - 1)
+        for x in xs:
+            expected = jax.grad(Lfh)(x) @ sys.g(x)
+            npt.assert_allclose(_LgLfh(sys, h, reldeg)(x), expected, rtol=1e-10)
 
 
 def test_input_output_linearize_reg():
