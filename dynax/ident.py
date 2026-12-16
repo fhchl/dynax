@@ -38,16 +38,17 @@ def structural_identifiability(
     The parameters :math:`p` are treated as constant states and the Jacobians of the
     Lie derivatives :math:`L_f^k h`, :math:`k = 0, …, n_x + n_p - 1`, of the output
     with respect to the state :math:`x` and :math:`p` are stacked into the
-    generalized observability-identifiability matrix (Villaverde et al., 2016). A
-    parameter is identifiable if no change of it can be compensated by the other
-    parameters and the initial state, which is unknown. Floating point makes the rank
-    decision unreliable for high orders.
+    generalized observability-identifiability matrix
+    :cite:p:`villaverdeStructuralIdentifiabilityDynamic2016`. A parameter is
+    identifiable if no change of it can be compensated by the other parameters and
+    the initial state, which is unknown. Floating point makes the rank decision
+    unreliable for high orders.
 
-    The input and its derivatives are treated as further states (Karlsson et al.,
-    2012). Derivatives of the input above those given in `u` are assumed to be zero,
-    i.e. the result holds for an input that is polynomial in time. With too few
-    nonzero derivatives, parameters that are identifiable with a richer input can
-    seem unidentifiable.
+    The input and its derivatives are treated as further states
+    :cite:p:`karlssonEfficientMethodStructural2012`. Derivatives of the input above
+    those given in `u` are assumed to be zero, i.e. the result holds for an input that
+    is polynomial in time. With too few nonzero derivatives, parameters that are
+    identifiable with a richer input can seem unidentifiable.
 
     Args:
         model: Model, whose system is evaluated at its initial state.

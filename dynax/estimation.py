@@ -274,6 +274,15 @@ def _check_output_shape(y: Array, pred_y: Array) -> None:
 
 
 def ravel_and_bounds(pytree):
+    """Flatten the free parameters of a model into a vector.
+
+    Free parameters are the JAX arrays in `pytree`, see :py:func:`dynax.field`.
+
+    Returns:
+        The vector of free parameters, their lower and upper bounds, and a function
+        that maps such a vector back to a model.
+
+    """
     params, static = eqx.partition(pytree, lambda x: isinstance(x, jax.Array))
     params_flat, _unravel = ravel_pytree(params)
     bounds = _get_bounds(params)

@@ -20,7 +20,12 @@ Declaring ODE systems in Dynax
 Fit a system of ordinary differential equations
 -----------------------------------------------
 
-.. literalinclude:: ../../examples/fit_ode.ipynb
+See the notebook :doc:`fit_nonlinear_ode`.
+
+.. toctree::
+    :hidden:
+
+    fit_nonlinear_ode
 
 
 .. _example-fit-multiple-shooting:

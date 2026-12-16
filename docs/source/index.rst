@@ -6,8 +6,8 @@
 Welcome to Dynax's documentation!
 =================================
 
-**Dynax** is a Python package for straight-forward simulation, fitting and
-linearization of dynamical systems. It combines `JAX`_,
+**Dynax** is a Python package for straight-forward simulation, fitting,
+identifiability analysis and linearization of dynamical systems. It combines `JAX`_,
 `Diffrax`_, `Equinox`_ and `SciPy`_ optimizers.
 
 .. _JAX: https://github.com/google/jax
