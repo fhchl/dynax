@@ -47,12 +47,19 @@ trainable or fixed, and treats all other values, such as Python numbers, strings
 functions, as compile-time constants. Fields declared with ``static=True`` are always
 constants.
 
+Later fits of models of the same type to data of the same shape reuse the compiled
+code, also with other values of the arrays. A change of a constant compiles again, so
+store values that change between fits, such as a coefficient you sweep, in arrays.
+Functions are compared by identity: state that a function reads, such as a global
+variable, is only read when it is compiled.
+
 To compute gradients of your own loss, differentiate with respect to the trainable
-parameters, not the whole model, which also holds fixed arrays such as the initial
-state::
+parameters only::
 
     params, rest = dynax.partition(model)
     grads = jax.grad(lambda p: loss(equinox.combine(p, rest)))(params)
+
+The whole model also holds fixed arrays such as the initial state.
 
 Constraining parameters
 -----------------------

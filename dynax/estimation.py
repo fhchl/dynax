@@ -2,6 +2,12 @@
 
 Trainable parameters, and their bounds, are declared with
 :py:func:`dynax.system.trainable`.
+
+Compiled code is reused by later fits of models of the same type to data of the same
+shape. As with any function transformed by :py:func:`jax.jit`, arrays are traced and
+all other values in a model are compile-time constants. Functions are compared by
+identity, so global variables and other state they read are only read during
+compilation. Use fields of the system instead.
 """
 
 from __future__ import annotations  # delayed evaluation of annotations
@@ -133,6 +139,31 @@ def _jacfwd(fun: Callable[[Array], Array], x: Array) -> Array:
     return jax.vmap(lambda v: jax.jvp(fun, (x,), (v,))[1], out_axes=1)(basis)
 
 
+def _scaled_residuals(
+    x: Array,
+    fun: Callable[[Array], Array],
+    reg_term: Optional[Callable[[Array], Array]],
+    norm: ArrayLike,
+    scaling: ArrayLike,
+) -> Array:
+    """Compute regularized and scaled residuals for scaled parameters `x`."""
+    params = x * norm
+    res = fun(params)
+    if reg_term is not None:
+        res = jnp.concatenate((res, reg_term(params)))
+    return res * scaling
+
+
+def _scaled_jacobian(x: Array, *args: Any) -> Array:
+    return _jacfwd(lambda x: _scaled_residuals(x, *args), x)
+
+
+# `jax.jit` caches by the identity of the function. All fits share these, so that only
+# the first of several similar fits needs to compile.
+_scaled_residuals_jit = eqx.filter_jit(_scaled_residuals)
+_scaled_jacobian_jit = eqx.filter_jit(_scaled_jacobian)
+
+
 def _least_squares(
     fun_: Callable[[Array], Array],
     init_params: Array,
@@ -142,7 +173,12 @@ def _least_squares(
     verbose_mse: bool = True,
     **kwargs: Any,
 ) -> OptimizeResult:
-    """Least-squares with jit, autodiff, parameter scaling and regularization."""
+    """Least-squares with jit, autodiff, parameter scaling and regularization.
+
+    To reuse compiled code between calls, `fun_` and `reg_term` must be an
+    :py:class:`equinox.Partial` of a module-level function, with the model and the data
+    as arguments.
+    """
 
     if np.size(init_params) == 0:
         raise ValueError(
@@ -152,36 +188,33 @@ def _least_squares(
 
     loss, f_scale = kwargs.get("loss", "linear"), kwargs.get("f_scale", 1.0)
 
-    # Build up the residual function via a chain of wrappers.
-    wrapped: Callable[[Array], Array] = fun_
-
-    if reg_term is not None:
-        # Add regularization term
-        _base = wrapped
-        _reg_term = reg_term  # https://github.com/python/mypy/issues/7268
-        wrapped = lambda params: jnp.concatenate((_base(params), _reg_term(params)))
-
     mse_scaling = 1.0
     if verbose_mse:
         # Scale cost to mean-squared error
-        _mse_base = wrapped
-        mse_scaling = np.sqrt(2 / jax.eval_shape(wrapped, init_params).size)
-        wrapped = lambda params: _mse_base(params) * mse_scaling
+        size = eqx.filter_eval_shape(
+            _scaled_residuals, init_params, fun_, reg_term, 1.0, 1.0
+        ).size
+        mse_scaling = np.sqrt(2 / size)
         # Robust loss functions depend on the size of the residuals relative to f_scale
         kwargs["f_scale"] = kwargs.get("f_scale", 1.0) * mse_scaling
 
+    norm = np.ones(np.shape(init_params))
     if x_scale:
         # Scale parameters and bounds by initial values
         norm = np.where(np.asarray(init_params) != 0, np.abs(init_params), 1)
         init_params = init_params / norm
-        _scale_base = wrapped
-        wrapped = lambda params: _scale_base(params * norm)
         bounds = (bounds[0] / norm, bounds[1] / norm)
 
+    args = (fun_, reg_term, norm, np.asarray(mse_scaling))
+    # Put the data on the device once, not in every evaluation. Going through NumPy
+    # uncommits arrays from their device, see `_jacfwd`.
+    args = jtu.tree_map(
+        lambda x: jnp.asarray(np.asarray(x)) if eqx.is_array(x) else x, args
+    )
     # The Jacobian is much more expensive than the residuals and only needed for
     # accepted steps, so don't compute it together with the residuals.
-    fun = eqx.filter_jit(wrapped)
-    jac = eqx.filter_jit(lambda x: _jacfwd(wrapped, x))
+    fun = lambda x: _scaled_residuals_jit(x, *args)
+    jac = lambda x: _scaled_jacobian_jit(x, *args)
     try:
         res = least_squares(
             fun,
@@ -203,8 +236,8 @@ def _least_squares(
 
     if x_scale:
         # Unscale parameters and Jacobian
-        res.x = res.x * norm  # type: ignore[unbound]
-        res.jac = res.jac / norm  # type: ignore[unbound]
+        res.x = res.x * norm
+        res.jac = res.jac / norm
 
     if verbose_mse:
         # Rescale to Least Squares cost
@@ -254,6 +287,12 @@ def _check_output_shape(y: Array, pred_y: Array) -> None:
         )
 
 
+def _with_params(model: Any, params_flat: Array) -> Any:
+    """Return `model` with its trainable parameters replaced by `params_flat`."""
+    params, rest = partition(model)
+    return eqx.combine(ravel_pytree(params)[1](params_flat), rest)
+
+
 def ravel_and_bounds(pytree):
     """Flatten the trainable parameters of a model into a vector.
 
@@ -265,8 +304,7 @@ def ravel_and_bounds(pytree):
         that maps such a vector back to a model.
 
     """
-    params, static = partition(pytree)
-    params_flat, _unravel = ravel_pytree(params)
+    params_flat, _ = ravel_pytree(partition(pytree)[0])
     lower, upper = [], []
     for x, declaration in zip(jtu.tree_leaves(pytree), _trainable(pytree), strict=True):
         if declaration is not None:
@@ -276,9 +314,7 @@ def ravel_and_bounds(pytree):
     bounds = (np.array(lower), np.array(upper))
 
     def unravel(params_flat: np.ndarray):
-        params = _unravel(jnp.asarray(params_flat))
-        pytree = eqx.combine(params, static)
-        return pytree
+        return _with_params(pytree, jnp.asarray(params_flat))
 
     return params_flat, bounds, unravel
 
@@ -347,6 +383,32 @@ def _observer_gain(system: AbstractSystem, gain: ArrayLike, t0: Array) -> np.nda
             f"{gain.shape}."
         )
     return gain
+
+
+def _output_residuals(
+    model: AbstractEvolution,
+    t: Array,
+    y: Array,
+    u: Any,
+    weight: Array,
+    batched: bool,
+    throw: bool,
+    params_flat: Array,
+) -> Array:
+    """Compute the weighted output error of `model` with parameters `params_flat`."""
+    model = _with_params(model, params_flat)
+    simulate = lambda t, u: _simulate(model, t, u, throw=throw)
+    if batched:
+        # this can use pmap, if batch size is smaller than CPU cores
+        simulate = jax.vmap(simulate)
+    _, pred_y = simulate(t, u)
+    _check_output_shape(y, pred_y)
+    res = (y - pred_y) * weight
+    return res.reshape(-1)
+
+
+def _l2_penalty(weight: Array, bias: Array, params: Array) -> Array:
+    return weight * (params - bias)
 
 
 def fit_least_squares(
@@ -459,14 +521,16 @@ def fit_least_squares(
 
     init_params, bounds, unravel = ravel_and_bounds(model)
 
-    param_bias = 0
+    param_bias: ArrayLike = 0
     if reg_bias == "initial":
         param_bias = init_params
 
     is_regularized = np.any(reg_val != 0)
     if is_regularized:
         prior_sqrt_precision = np.diag(np.abs(reg_val) * np.ones(len(init_params)))
-        reg_term = lambda params: reg_val * (params - param_bias)
+        reg_term = eqx.Partial(
+            _l2_penalty, jnp.asarray(reg_val), jnp.asarray(param_bias)
+        )
     else:
         prior_sqrt_precision = None
         reg_term = None
@@ -476,21 +540,11 @@ def fit_least_squares(
     throw = kwargs.get("method") == "lm"
 
     def fit(model, uin, init_params):
-        unravel_model = ravel_and_bounds(model)[2]
-
-        def residual_term(params_flat):
-            model = unravel_model(params_flat)
-            simulate = lambda t, u: _simulate(model, t, u, throw=throw)
-            if batched:
-                # this can use pmap, if batch size is smaller than CPU cores
-                simulate = jax.vmap(simulate)
-            _, pred_y = simulate(t, uin)
-            _check_output_shape(y, pred_y)
-            res = (y - pred_y) * weight
-            return res.reshape(-1)
-
+        residuals = eqx.Partial(
+            _output_residuals, model, t, y, uin, jnp.asarray(weight), batched, throw
+        )
         return _least_squares(
-            residual_term,
+            residuals,
             init_params,
             bounds,
             reg_term=reg_term,
@@ -551,6 +605,50 @@ def _moving_window(a: Array, size: int, stride: int) -> Array:
     start_idx = jnp.arange(0, len(a) - size + 1, stride)[:, None]
     inner_idx = jnp.arange(size)[None, :]
     return a[start_idx + inner_idx]
+
+
+def _simulate_segments(
+    model: AbstractEvolution, ts: Array, us: Any, x0s: Array, throw: bool
+) -> tuple[Array, Array]:
+    """Simulate shooting segments from their initial states."""
+    return jax.vmap(lambda t, u, x0: _simulate(model, t, u, x0, throw=throw))(
+        ts, us, x0s
+    )
+
+
+_simulate_segments_jit = eqx.filter_jit(_simulate_segments)
+
+
+def _shooting_residuals(
+    model: AbstractEvolution,
+    ts: Array,
+    ys: Array,
+    us: Any,
+    x0s: Array,
+    std_y: Array,
+    std_x: Array,
+    continuity_penalty: ArrayLike,
+    throw: bool,
+    params: Array,
+) -> Array:
+    """Compute normalized output errors and discontinuities of the states.
+
+    `params` holds the initial states of the segments but the first, and the trainable
+    parameters of `model`. The values of `x0s` are not used.
+    """
+    model_params = ravel_pytree(partition(model)[0])[0]
+    x0s, model_params = ravel_pytree((x0s, model_params))[1](params)
+    model = _with_params(model, model_params)
+    x0s = jnp.concatenate((model.system.initial_state[None], x0s), axis=0)
+    xs_pred, ys_pred = _simulate_segments(model, ts, us, x0s, throw)
+    # output residual
+    _check_output_shape(ys, ys_pred)
+    res_y = ((ys - ys_pred) / std_y).reshape(-1)
+    res_y = res_y * np.sqrt(2 / res_y.size)
+    # continuity residual
+    res_x0 = ((x0s[1:] - xs_pred[:-1, -1]) / std_x).reshape(-1)
+    res_x0 = res_x0 * np.sqrt(2 / max(res_x0.size, 1))
+    return jnp.concatenate((res_y, continuity_penalty * res_x0))
 
 
 def fit_multiple_shooting(
@@ -690,9 +788,7 @@ def fit_multiple_shooting(
         x0s_all = jnp.concatenate(
             (jnp.asarray(model.system.initial_state)[None], jnp.asarray(x0s))
         )
-        xs_init, _ = jax.vmap(lambda t, u, x0: _simulate(model, t, u, x0, throw=False))(
-            ts, uin, x0s_all
-        )
+        xs_init, _ = _simulate_segments_jit(model, ts, uin, x0s_all, False)
         std_x = _nonzero_std(xs_init, axis=(0, 1))
     else:
         state_shape = np.shape(model.system.initial_state)
@@ -703,20 +799,18 @@ def fit_multiple_shooting(
     # See `fit_least_squares`.
     throw = kwargs.get("method") == "lm"
 
-    def residuals(params):
-        x0s, model_params = unravel_params(params)
-        model = unravel_model(model_params)
-        x0s = jnp.concatenate((model.system.initial_state[None], x0s), axis=0)
-        simulate = lambda t, u, x0: _simulate(model, t, u, x0, throw=throw)
-        xs_pred, ys_pred = jax.vmap(simulate)(ts, uin, x0s)
-        # output residual
-        _check_output_shape(ys, ys_pred)
-        res_y = ((ys - ys_pred) / std_y).reshape(-1)
-        res_y = res_y * np.sqrt(2 / res_y.size)
-        # continuity residual
-        res_x0 = ((x0s[1:] - xs_pred[:-1, -1]) / std_x).reshape(-1)
-        res_x0 = res_x0 * np.sqrt(2 / max(res_x0.size, 1))
-        return jnp.concatenate((res_y, continuity_penalty * res_x0))
+    residuals = eqx.Partial(
+        _shooting_residuals,
+        model,
+        ts,
+        ys,
+        uin,
+        jnp.asarray(x0s),
+        jnp.asarray(std_y),
+        jnp.asarray(std_x),
+        jnp.asarray(continuity_penalty),
+        throw,
+    )
 
     kwargs.pop("verbose_mse", None)  # the residuals are already mean-squared errors
     # Let f_scale of robust loss functions refer to the normalized outputs.
@@ -822,6 +916,27 @@ def estimate_spectra(
     return f, Syu, Suu
 
 
+def _csd_residuals(
+    sys: AbstractSystem,
+    s: Array,
+    Syu: Array,
+    Suu: Array,
+    weight: Array,
+    linearize_kwargs: dict,
+    params: Array,
+) -> Array:
+    """Compute the weighted error of the CSD of `sys` with parameters `params`."""
+    H = transfer_function(_with_params(sys, params), **linearize_kwargs)
+    Gyu_pred = jax.vmap(H)(s)
+    if Suu.ndim == 1:
+        Syu_pred = Gyu_pred * broadcast_right(Suu, Gyu_pred)
+    else:
+        Syu_pred = jnp.einsum("f...i,fij->f...j", Gyu_pred, Suu)
+    r = (Syu - Syu_pred) * weight
+    r = jnp.concatenate((jnp.real(r), jnp.imag(r)))
+    return r.reshape(-1)
+
+
 def fit_csd_matching(
     sys: AbstractSystem,
     f: ArrayLike,
@@ -885,22 +1000,12 @@ def fit_csd_matching(
     is_regularized = np.any(reg != 0)
     if is_regularized:
         prior_sqrt_precision = np.diag(np.abs(reg) * np.ones(len(init_params)))
-        reg_term = lambda params: params * reg
+        reg_term = eqx.Partial(_l2_penalty, jnp.asarray(reg), jnp.zeros(()))
     else:
         prior_sqrt_precision = None
         reg_term = None
 
-    def residuals(params):
-        sys = unravel(params)
-        H = transfer_function(sys, **linearize_kwargs)
-        Gyu_pred = jax.vmap(H)(s)
-        if Suu.ndim == 1:
-            Syu_pred = Gyu_pred * broadcast_right(Suu, Gyu_pred)
-        else:
-            Syu_pred = jnp.einsum("f...i,fij->f...j", Gyu_pred, Suu)
-        r = (Syu - Syu_pred) * weight
-        r = jnp.concatenate((jnp.real(r), jnp.imag(r)))
-        return r.reshape(-1)
+    residuals = eqx.Partial(_csd_residuals, sys, s, Syu, Suu, weight, linearize_kwargs)
 
     res = _least_squares(
         residuals,

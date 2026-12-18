@@ -911,6 +911,51 @@ def test_fit_multiple_shooting_raises_on_invalid_state_scale(state_scale):
         fit_multiple_shooting(model, t, y, num_shots=2, state_scale=state_scale)
 
 
+def test_fits_of_similar_models_compile_once():
+    # A new type, such that other tests can't have compiled the same fits before.
+    class System(SpringMassDamper):
+        pass
+
+    num_compiled = 0
+
+    def count(event, duration, **kwargs):
+        nonlocal num_compiled
+        num_compiled += event == "/jax/core/compile/backend_compile_duration"
+
+    t = jnp.linspace(0, 1, 50)
+    u = jnp.sin(t)
+    f = np.linspace(0.1, 1, 20)
+    data = []
+    for k in (3.0, 4.0):
+        true_model = Flow(System(1.0, 2.0, k))
+        init_model = Flow(System(1.0, 2.0, k / 2))
+        H = jax.vmap(transfer_function(true_model.system))(2j * np.pi * f)
+        data.append((k, init_model, true_model(t, u)[1], H))
+
+    jax.monitoring.register_event_duration_secs_listener(count)
+    try:
+        for fit in (
+            lambda m, y, _: fit_least_squares(m, t, y, u, reg_val=1e-9),
+            lambda m, y, _: fit_least_squares(m, t, y, u, observer_gains=[1.0]),
+            lambda m, y, _: fit_multiple_shooting(m, t, y, u, num_shots=2),
+            lambda m, _, H: fit_csd_matching(m.system, f, H, np.ones(len(f))),
+        ):
+            compiled = []
+            for k, init_model, y, H in data:
+                num_compiled = 0
+                # The second fit must not use the data of the first.
+                npt.assert_allclose(fit(init_model, y, H).x[-1], k, rtol=1e-3)
+                compiled.append(num_compiled)
+            assert compiled[0] > 0 and compiled[1] == 0, compiled
+        # The fits with different observer gains share the compiled code.
+        _, init_model, y, _ = data[0]
+        num_compiled = 0
+        fit_least_squares(init_model, t, y, u, observer_gains=[2.0, 0.5])
+        assert num_compiled == 0
+    finally:
+        jax.monitoring.clear_event_listeners()
+
+
 @pytest.mark.parametrize("gain", [1.0, np.eye(2)])
 def test_observer_avoids_local_minimum(gain):
     t = jnp.linspace(0, 100, 1001)
