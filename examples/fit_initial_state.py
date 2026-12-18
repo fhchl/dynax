@@ -5,13 +5,15 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 
-from dynax import field, fit_least_squares, Flow, pretty
+from dynax import fit_least_squares, Flow, pretty, trainable
 from dynax.example_models import NonlinearDrag
 
 
-# Declare the initial values as trainable using the `field` function.
+# Declare the initial values as trainable using the `trainable` function.
 class NonlinearDragWithInitialValues(NonlinearDrag):
-    initial_state: jax.Array = field(init=True, default_factory=lambda: jnp.zeros(2))
+    initial_state: jax.Array = trainable(
+        init=True, default_factory=lambda: jnp.zeros(2)
+    )
 
 
 # Initiate a dynamical system representing the some "true" parameters.

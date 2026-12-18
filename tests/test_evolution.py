@@ -1,4 +1,5 @@
 import diffrax as dfx
+import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 import numpy.testing as npt
@@ -14,7 +15,6 @@ from dynax import (
 )
 from dynax.custom_types import Array, FloatScalarLike
 from dynax.example_models import SpringMassDamper
-from dynax.system import static_field
 
 
 class SecondOrder(AbstractSystem):
@@ -23,8 +23,8 @@ class SecondOrder(AbstractSystem):
     b: float
     c: float
 
-    initial_state: Array = static_field(default_factory=lambda: jnp.zeros(2))
-    n_inputs: int | str = static_field(default=0)
+    initial_state: Array = eqx.field(default_factory=lambda: jnp.zeros(2))
+    n_inputs = 0
 
     def vector_field(
         self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -114,8 +114,8 @@ def test_discrete_forward_model():
 
 def test_initial_state():
     class Sys(AbstractSystem):
-        initial_state: Array = static_field(default_factory=lambda: jnp.array(1.0))
-        n_inputs: int | str = static_field(default="scalar")
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.array(1.0))
+        n_inputs = "scalar"
 
         def vector_field(
             self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -153,8 +153,8 @@ def test_feedthrough_is_independent_of_input_type():
 
 def test_control_affine_output_shape_with_multiple_inputs():
     class TwoInputs(AbstractControlAffine):
-        initial_state: Array = static_field(default_factory=lambda: jnp.zeros(1))
-        n_inputs: int | str = static_field(default=2)
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.zeros(1))
+        n_inputs = 2
 
         def f(self, x: Array) -> Array:
             return -x

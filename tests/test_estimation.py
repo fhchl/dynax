@@ -12,14 +12,13 @@ from scipy.optimize import curve_fit
 from dynax import (
     AbstractSystem,
     estimation,
-    field,
     fit_csd_matching,
     fit_least_squares,
     fit_multiple_shooting,
     Flow,
     LinearSystem,
     Map,
-    non_negative_field,
+    trainable,
     transfer_function,
 )
 from dynax.custom_types import Array, FloatScalarLike
@@ -31,7 +30,6 @@ from dynax.estimation import (
     ravel_and_bounds,
 )
 from dynax.example_models import LotkaVolterra, NonlinearDrag, SpringMassDamper
-from dynax.system import boxed_field, static_field
 from dynax.util import multitone
 
 
@@ -125,14 +123,12 @@ def test_fit_with_bounded_parameters():
 def test_fit_with_bounded_parameters_and_ndarrays():
     # model
     class LotkaVolterraBounded(AbstractSystem):
-        alpha: float = field()
-        beta: float = field()
-        delta_gamma: Array = non_negative_field()
+        alpha: float = trainable()
+        beta: float = trainable()
+        delta_gamma: Array = trainable(lower=0.0)
 
-        initial_state: Array = static_field(
-            default_factory=lambda: jnp.array((0.5, 0.5))
-        )
-        n_inputs: int | str = static_field(default=0)
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.array((0.5, 0.5)))
+        n_inputs = 0
 
         def vector_field(
             self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -285,7 +281,7 @@ def test_csd_matching_multitone():
 
 def test_estimate_initial_state():
     class NonlinearDragFreeInitialState(NonlinearDrag):
-        initial_state: Array = field(init=False)
+        initial_state: Array = trainable(init=False)
 
         def __post_init__(self):
             self.initial_state = jnp.zeros(2)
@@ -414,9 +410,9 @@ def test_covariance_of_badly_scaled_parameters():
 
 def test_fit_multiple_shooting_time_varying():
     class TimeVarying(AbstractSystem):
-        a: float = field()
-        initial_state: Array = static_field(default_factory=lambda: jnp.ones(1))
-        n_inputs: int | str = static_field(default=0)
+        a: float = trainable()
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.ones(1))
+        n_inputs = 0
 
         def vector_field(
             self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -454,10 +450,10 @@ def test_fit_linear_system_with_integer_matrices():
 @pytest.mark.parametrize("n_outputs", ["scalar", 1, 2])
 def test_csd_matching_multiple_inputs(correlated, n_outputs):
     class TwoInputs(AbstractSystem):
-        a: float = field()
-        b: float = field()
-        initial_state: Array = static_field(default_factory=lambda: jnp.zeros(2))
-        n_inputs: int | str = static_field(default=2)
+        a: float = trainable()
+        b: float = trainable()
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.zeros(2))
+        n_inputs = 2
 
         def vector_field(
             self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -554,7 +550,7 @@ def test_fit_multiple_shooting_raises_on_invalid_num_shots(num_shots):
         fit_multiple_shooting(model, t, y, num_shots=num_shots)
 
 
-def test_fit_with_arrays_in_static_fields():
+def test_fit_with_arrays_in_stepsize_controller():
     t = jnp.linspace(0, 1, 50)
     controller = PIDController(rtol=1e-5, atol=1e-7, step_ts=jnp.array([0.25, 0.5]))
     true_model = Flow(
@@ -570,14 +566,28 @@ def test_fit_with_arrays_in_static_fields():
     npt.assert_allclose(res.x, [2 / 3, 4 / 3, 1.0, 1.0], rtol=1e-2)
 
 
+def test_fit_without_trainable_parameters_raises():
+    class Plain(AbstractSystem):
+        a: Array
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.ones(1))
+        n_inputs = 0
+
+        def vector_field(self, x, u=None, t=None):
+            return -self.a * x
+
+    t = jnp.linspace(0, 1, 10)
+    with pytest.raises(ValueError, match="no trainable parameters"):
+        fit_least_squares(Flow(Plain(jnp.array(1.0))), t, jnp.ones((10, 1)))
+
+
 def test_bounds_of_nested_parameters():
     class Gain(eqx.Module):
-        free: Array = field()
-        positive: Array = non_negative_field()
+        free: Array = trainable()
+        positive: Array = trainable(lower=0.0)
 
     class Nested(eqx.Module):
-        params: dict
-        boxed: Array = boxed_field(-1.0, 2.0)
+        params: dict = trainable()
+        boxed: Array = trainable(lower=-1.0, upper=2.0)
         gains: tuple = ()
 
     module = Nested(
@@ -595,9 +605,9 @@ def test_bounds_of_nested_parameters():
 
 def test_fit_neural_network():
     class NeuralODE(AbstractSystem):
-        net: eqx.nn.MLP
-        initial_state: Array = static_field(default_factory=lambda: jnp.ones(1))
-        n_inputs: int | str = static_field(default=0)
+        net: eqx.nn.MLP = trainable()
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.ones(1))
+        n_inputs = 0
 
         def vector_field(
             self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -630,9 +640,9 @@ def test_batched_error_metrics():
 @pytest.mark.parametrize("fit", [fit_least_squares, fit_multiple_shooting])
 def test_fit_recovers_from_solver_failure(fit):
     class Decay(AbstractSystem):
-        a: float = field()
-        initial_state: Array = static_field(default_factory=lambda: jnp.ones(1))
-        n_inputs: int | str = static_field(default=0)
+        a: float = trainable()
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.ones(1))
+        n_inputs = 0
 
         def vector_field(
             self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -730,11 +740,11 @@ def test_multiple_shooting_cost_is_mean_squared_error(num_shots, state_scale):
 @pytest.mark.parametrize("fit", [fit_least_squares, fit_multiple_shooting])
 def test_fit_with_constant_state(fit, constant):
     class ConstantState(AbstractSystem):
-        a: float = field()
-        initial_state: Array = static_field(
+        a: float = trainable()
+        initial_state: Array = eqx.field(
             default_factory=lambda: jnp.array([1.0, constant])
         )
-        n_inputs: int | str = static_field(default=0)
+        n_inputs = 0
 
         def vector_field(
             self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -835,9 +845,9 @@ def test_fit_explains_failure_at_initial_parameters(fit):
 
 
 class DiscreteSystem(AbstractSystem):
-    a: float = field()
-    initial_state: Array = static_field(default_factory=lambda: jnp.zeros(2))
-    n_inputs: int | str = static_field(default="scalar")
+    a: float = trainable()
+    initial_state: Array = eqx.field(default_factory=lambda: jnp.zeros(2))
+    n_inputs = "scalar"
 
     def vector_field(
         self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None

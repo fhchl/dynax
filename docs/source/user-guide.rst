@@ -6,8 +6,61 @@ User guide
 Defining dynamical systems
 --------------------------
 
+A system is a subclass of :py:class:`dynax.system.AbstractSystem`, which is an
+:py:class:`equinox.Module`, and thus a :py:class:`dataclasses:dataclass`. Dynax
+distinguishes between three kinds of dataclass fields:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Declaration
+     - Behaviour
+   * - ``k: float = dynax.trainable()``
+     - Trainable value
+   * - ``initial_state: np.ndarray``, i.e. any other declaration
+     - Fixed value
+   * - ``outputs: tuple[int, ...] = equinox.field(static=True, default=(0,))``
+     - Hashable compile-time constant, such as a size, an index or a flag
+
+Attributes that are the same for all instances of a system, such as `n_inputs` most of
+the time, can also be declared as a :py:class:`typing.ClassVar`. Then they are not a
+field and not an argument of the constructor. For example::
+
+    class Decay(dynax.system.AbstractSystem):
+        rate: float = dynax.trainable(lower=0.0)
+        initial_state: np.ndarray = equinox.field(default_factory=lambda: np.ones(1))
+        n_inputs: ClassVar[int] = 0
+
+        def vector_field(self, x, u=None, t=None):
+            return -self.rate * x
+
+Fields of modules that are not declared themselves as trainable inherit from the
+enclosing field. For example, all weights of ``mlp: equinox.nn.MLP = dynax.trainable()``
+are trainable. Use :py:func:`dynax.system.partition` to split a model into its trainable
+parameters and the rest.
+
+Compilation and gradients
+^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The fits compile models with :py:func:`equinox.filter_jit`. It traces all arrays,
+trainable or fixed, and treats all other values, such as Python numbers, strings and
+functions, as compile-time constants. Fields declared with ``static=True`` are always
+constants.
+
+To compute gradients of your own loss, differentiate with respect to the trainable
+parameters, not the whole model, which also holds fixed arrays such as the initial
+state::
+
+    params, rest = dynax.partition(model)
+    grads = jax.grad(lambda p: loss(equinox.combine(p, rest)))(params)
+
 Constraining parameters
 -----------------------
+
+The `lower` and `upper` arguments of :py:func:`dynax.system.trainable` bound a
+parameter, e.g. ``dynax.trainable(lower=0.0)`` for a non-negative one. The fits pass
+the bounds to the optimizer. :py:func:`dynax.estimation.ravel_and_bounds` returns the
+parameters as a vector, in the order used throughout Dynax, together with their bounds.
 
 Identifiability
 ---------------

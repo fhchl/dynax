@@ -1,3 +1,4 @@
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -24,12 +25,11 @@ from dynax.linearize import (
     _LgLfh,
     is_controllable,
 )
-from dynax.system import static_field
 
 
 class Allpass(AbstractControlAffine):
-    initial_state: Array = static_field(default_factory=lambda: jnp.zeros(0))
-    n_inputs: int | str = static_field(default="scalar")
+    initial_state: Array = eqx.field(default_factory=lambda: jnp.zeros(0))
+    n_inputs = "scalar"
 
     def f(self, x: Array) -> Array:
         return jnp.array(0.0)
@@ -50,8 +50,8 @@ class SpringMassDamperWithOutput(AbstractControlAffine):
     k: float = 0.1
     out: int = 0
 
-    initial_state: Array = static_field(default_factory=lambda: jnp.zeros(2))
-    n_inputs: int | str = static_field(default="scalar")
+    initial_state: Array = eqx.field(default_factory=lambda: jnp.zeros(2))
+    n_inputs = "scalar"
 
     def f(self, x: Array) -> Array:
         x1, x2 = x
@@ -117,8 +117,8 @@ def test_linearize_lin2lin():
 
 def test_linearize_dyn2lin():
     class ScalarScalar(AbstractSystem):
-        initial_state: Array = static_field(default_factory=lambda: jnp.array(0.0))
-        n_inputs: int | str = static_field(default="scalar")
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.array(0.0))
+        n_inputs = "scalar"
 
         def vector_field(
             self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -281,8 +281,8 @@ def test_input_output_linearize_mimo_asymptotic():
 
 
 class Lee7_4_5(AbstractSystem):
-    initial_state: Array = static_field(default_factory=lambda: jnp.zeros(2))
-    n_inputs: int | str = static_field(default="scalar")
+    initial_state: Array = eqx.field(default_factory=lambda: jnp.zeros(2))
+    n_inputs = "scalar"
 
     def vector_field(
         self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None

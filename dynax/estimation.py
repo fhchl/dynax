@@ -1,12 +1,12 @@
 """Functions for estimating parameters of dynamical systems.
 
-Parameters of `model.system` can be constrained via the `*_field` functions.
+Trainable parameters, and their bounds, are declared with
+:py:func:`dynax.system.trainable`.
 """
 
 from __future__ import annotations  # delayed evaluation of annotations
 
 import warnings
-from dataclasses import fields
 from typing import Any, Callable, cast, Literal, Optional
 
 import diffrax as dfx
@@ -24,42 +24,15 @@ from scipy.optimize._lsq.least_squares import construct_loss_function
 
 from .custom_types import Array, ArrayLike
 from .evolution import AbstractEvolution, Flow
-from .system import AbstractSystem
+from .system import _trainable, AbstractSystem, partition
 from .util import broadcast_right, mse, nmse, nrmse
 
 
-def _get_bounds(module: eqx.Module) -> tuple[np.ndarray, np.ndarray]:
-    """Build flattened arrays of lower and upper parameter bounds.
-
-    The order of the bounds is the same as in `ravel_pytree(module)`.
-    """
-    lower_bounds: list[float] = []
-    upper_bounds: list[float] = []
-    for field_ in fields(module):
-        if field_.metadata.get("static", False):
-            continue
-        constraint = field_.metadata.get("constrained", False)
-        lb, ub = constraint[1] if constraint else (-np.inf, np.inf)
-        # Parameters and modules can be nested in containers, e.g. a list of layers.
-        for leaf in jtu.tree_leaves(
-            module.__dict__.get(field_.name, None),
-            is_leaf=lambda x: isinstance(x, eqx.Module),
-        ):
-            if isinstance(leaf, eqx.Module):
-                lbs, ubs = _get_bounds(leaf)
-                lower_bounds.extend(lbs.tolist())
-                upper_bounds.extend(ubs.tolist())
-            elif isinstance(leaf, jax.Array):
-                lower_bounds.extend([lb] * leaf.size)
-                upper_bounds.extend([ub] * leaf.size)
-    return np.array(lower_bounds), np.array(upper_bounds)
-
-
 def _key_paths(tree: Any, root: str = "tree") -> list[str]:
-    """List key_paths to trainable fields of pytree including elements of JAX arrays."""
-    arr_to_list = lambda x: x.tolist() if isinstance(x, jax.Array) else x
-    params, _ = eqx.partition(tree, lambda x: isinstance(x, jax.Array))
-    flattened, _ = jtu.tree_flatten_with_path(jtu.tree_map(arr_to_list, params))
+    """List key_paths to the trainable parameters, including elements of arrays."""
+    params, _ = partition(tree)
+    params = jtu.tree_map(lambda x: np.asarray(x).tolist(), params)
+    flattened, _ = jtu.tree_flatten_with_path(params)
     return [f"{root}{jtu.keystr(kp)}" for kp, _ in flattened]
 
 
@@ -170,6 +143,12 @@ def _least_squares(
 ) -> OptimizeResult:
     """Least-squares with jit, autodiff, parameter scaling and regularization."""
 
+    if np.size(init_params) == 0:
+        raise ValueError(
+            "The model has no trainable parameters. Declare them with dynax.trainable: "
+            "arrays in other fields are fixed."
+        )
+
     loss, f_scale = kwargs.get("loss", "linear"), kwargs.get("f_scale", 1.0)
 
     # Build up the residual function via a chain of wrappers.
@@ -274,18 +253,25 @@ def _check_output_shape(y: Array, pred_y: Array) -> None:
 
 
 def ravel_and_bounds(pytree):
-    """Flatten the free parameters of a model into a vector.
+    """Flatten the trainable parameters of a model into a vector.
 
-    Free parameters are the JAX arrays in `pytree`, see :py:func:`dynax.field`.
+    See :py:func:`dynax.system.trainable` and :py:func:`dynax.system.partition` for
+    which parameters are trainable.
 
     Returns:
         The vector of free parameters, their lower and upper bounds, and a function
         that maps such a vector back to a model.
 
     """
-    params, static = eqx.partition(pytree, lambda x: isinstance(x, jax.Array))
+    params, static = partition(pytree)
     params_flat, _unravel = ravel_pytree(params)
-    bounds = _get_bounds(params)
+    lower, upper = [], []
+    for x, declaration in zip(jtu.tree_leaves(pytree), _trainable(pytree), strict=True):
+        if declaration is not None:
+            lb, ub = declaration.get("bounds", (-np.inf, np.inf))
+            lower += [lb] * x.size
+            upper += [ub] * x.size
+    bounds = (np.array(lower), np.array(upper))
 
     def unravel(params_flat: np.ndarray):
         params = _unravel(jnp.asarray(params_flat))

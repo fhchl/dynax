@@ -11,7 +11,7 @@ from dynax.example_models import (
     SpringMassDamper,
 )
 from dynax.ident import practical_identifiability, structural_identifiability
-from dynax.system import AbstractSystem, field, LinearSystem, static_field
+from dynax.system import AbstractSystem, LinearSystem, trainable
 
 
 @pytest.fixture
@@ -37,10 +37,10 @@ def test_structural_identifiability(model):
 
 
 class Decay(AbstractSystem):
-    a: float = field()
-    c: float = field()
-    initial_state: np.ndarray = static_field(default_factory=lambda: np.ones(1))
-    n_inputs: int = 0
+    a: float = trainable()
+    c: float = trainable()
+    initial_state: np.ndarray = eqx.field(default_factory=lambda: np.ones(1))
+    n_inputs = 0
 
     def vector_field(self, x, u=None, t=None):
         return -self.a * x

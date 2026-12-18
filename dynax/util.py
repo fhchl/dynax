@@ -55,7 +55,7 @@ def pretty(tree):
     """Return a pretty-formatted string representation of an equinox pytree.
 
     Unlike `repr`, arrays are shown in full and fields are marked as static or
-    constrained.
+    trainable, with their bounds.
     """
 
     def custom(obj):
@@ -65,8 +65,11 @@ def pretty(tree):
         def name(field):
             if field.metadata.get("static", False):
                 return f"{field.name}(static)"
-            if constr := field.metadata.get("constrained", False):
-                return f"{field.name}({constr[0]}: {constr[1]})"
+            if field.metadata.get("trainable", False):
+                lower, upper = field.metadata.get("bounds", (-np.inf, np.inf))
+                if np.isfinite(lower) or np.isfinite(upper):
+                    return f"{field.name}(trainable: [{lower}, {upper}])"
+                return f"{field.name}(trainable)"
             return field.name
 
         pairs = [

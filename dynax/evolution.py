@@ -71,9 +71,9 @@ class Flow(AbstractEvolution):
 
     """
 
-    solver: AbstractAdaptiveSolver = field(static=True, default_factory=Dopri5)
+    solver: AbstractAdaptiveSolver = field(default_factory=Dopri5)
     stepsize_controller: AbstractStepSizeController = field(
-        static=True, default_factory=ConstantStepSize
+        default_factory=ConstantStepSize
     )
 
     def __call__(

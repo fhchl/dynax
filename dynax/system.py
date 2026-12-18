@@ -1,15 +1,18 @@
 """Classes representing dynamical systems."""
 
+import dataclasses
+import warnings
 from abc import abstractmethod
-from collections.abc import Callable
-from typing import Any, Literal, TypeVar
+from collections.abc import Callable, Mapping
+from typing import Any, Literal, Optional, TypeVar
 
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import jax.tree_util as jtu
 import numpy as np
 
-from .custom_types import Array, FloatScalarLike
+from .custom_types import Array, ArrayLike, FloatScalarLike
 from .util import dim2shape, pretty
 
 
@@ -27,80 +30,158 @@ def _linearize(
 T = TypeVar("T")
 
 
-def _to_static_array(x: T) -> np.ndarray | T:
-    if isinstance(x, jax.Array):
-        return np.asarray(x)
-    else:
-        return x
+def _is_array_literal(x: Any) -> bool:
+    """Whether `x` is a number or a nested sequence of numbers."""
+    if isinstance(x, (list, tuple)):
+        return all(_is_array_literal(y) for y in x)
+    return isinstance(x, (bool, int, float, complex, np.number))
 
 
-def _to_trainable_array(x: Any) -> Array:
-    """Convert to array. Integers become floats, as they can't be optimized."""
-    x = jnp.asarray(x)
-    return x if jnp.issubdtype(x.dtype, jnp.inexact) else x.astype(float)
+def _to_trainable_array(x: Any) -> Any:
+    """Convert arrays and numbers to float arrays, as integers can't be optimized.
 
-
-def field(**kwargs: Any) -> Any:
-    """Mark an attribute value as trainable and unconstrained.
-
-    Integer values are converted to floats.
-
-    Args:
-        **kwargs: Keyword arguments passed to :py:func:`dataclasses.field`.
-
+    In containers such as a dict, the arrays and numbers are converted. Modules are kept
+    as they are, as their own fields declare their parameters.
     """
-    try:
-        metadata = dict(kwargs["metadata"])
-    except KeyError:
-        metadata = kwargs["metadata"] = {}
-    metadata["constrained"] = False
-    return eqx.field(converter=_to_trainable_array, **kwargs)
+
+    def convert(y):
+        if isinstance(y, eqx.Module) or not (eqx.is_array(y) or _is_array_literal(y)):
+            return y
+        y = jnp.asarray(y)
+        return y if jnp.issubdtype(y.dtype, jnp.inexact) else y.astype(float)
+
+    is_leaf = lambda y: isinstance(y, eqx.Module) or _is_array_literal(y)
+    return jtu.tree_map(convert, x, is_leaf=is_leaf)
 
 
-def static_field(**kwargs: Any) -> Any:
-    """Mark an attribute value as non-trainable.
+def trainable(lower: float = -np.inf, upper: float = np.inf, **kwargs: Any) -> Any:
+    """Declare a field trainable, optionally bounded on `[lower, upper]`.
 
-    Like :py:func:`equinox.field`, but marks the field as unconstrained and converts
-    JAX arrays to NumPy arrays so the value is treated as a static constant.
+    Fields declared with this function hold the trainable parameters of a model. Fields
+    declared otherwise are fixed: their arrays are traced by
+    :py:func:`equinox.filter_jit` like any other array, but not optimized. Use
+    `equinox.field(static=True)` for hashable compile-time constants, such as sizes and
+    indices.
 
-    Args:
-        **kwargs: Keyword arguments passed to :py:func:`eqx.field`.
-
-    """
-    try:
-        metadata = dict(kwargs["metadata"])
-    except KeyError:
-        metadata = kwargs["metadata"] = {}
-    metadata["constrained"] = False
-    return eqx.field(converter=_to_static_array, **kwargs)
-
-
-def boxed_field(lower: float, upper: float, **kwargs: Any) -> Any:
-    """Mark an attribute value as trainable and box-constrained on `[lower, upper]`.
+    Numbers, arrays and nested sequences of numbers are converted to float arrays, also
+    in containers such as a dict. Modules such as an :py:class:`equinox.nn.MLP` are
+    kept: their floating-point arrays are trainable, unless their fields are declared
+    themselves, see :py:func:`partition`.
 
     Args:
         lower: Lower bound.
         upper: Upper bound.
-        **kwargs: Keyword arguments passed to :py:func:`dataclasses.field`.
+        **kwargs: Keyword arguments passed to :py:func:`equinox.field`.
 
     """
-    try:
-        metadata = dict(kwargs["metadata"])
-    except KeyError:
-        metadata = kwargs["metadata"] = {}
-    metadata["constrained"] = ("boxed", (lower, upper))
-    return field(**kwargs)
+    metadata = dict(kwargs.pop("metadata", {}))
+    metadata["trainable"] = True
+    metadata["bounds"] = (lower, upper)
+    return eqx.field(converter=_to_trainable_array, metadata=metadata, **kwargs)
+
+
+def _warn_deprecated(old: str, new: str) -> None:
+    warnings.warn(
+        f"dynax.{old} is deprecated, use {new} instead.",
+        DeprecationWarning,
+        stacklevel=3,
+    )
+
+
+def field(**kwargs: Any) -> Any:
+    """Declare a field trainable. Deprecated, use :py:func:`trainable` instead."""
+    _warn_deprecated("field", "dynax.trainable()")
+    return trainable(**kwargs)
+
+
+def boxed_field(lower: float, upper: float, **kwargs: Any) -> Any:
+    """Declare a field trainable and bounded. Deprecated, use :py:func:`trainable`."""
+    _warn_deprecated("boxed_field", "dynax.trainable(lower=..., upper=...)")
+    return trainable(lower=lower, upper=upper, **kwargs)
 
 
 def non_negative_field(min_val: float = 0.0, **kwargs: Any) -> Any:
-    """Mark an attribute value as trainable and non-negative.
+    """Declare a trainable field with a lower bound. Deprecated, use `trainable`."""
+    _warn_deprecated("non_negative_field", "dynax.trainable(lower=...)")
+    return trainable(lower=min_val, **kwargs)
+
+
+def static_field(**kwargs: Any) -> Any:
+    """Declare a field fixed. Deprecated.
+
+    Use a plain annotation for fixed values instead, and `equinox.field(static=True)`
+    for hashable compile-time constants. See :py:func:`trainable`.
 
     Args:
-        min_val: Minimum value.
-        **kwargs: Keyword arguments passed to :py:func:`dataclasses.field`.
+        **kwargs: Keyword arguments passed to :py:func:`equinox.field`.
 
     """
-    return boxed_field(lower=min_val, upper=np.inf, **kwargs)
+    _warn_deprecated(
+        "static_field",
+        "a plain annotation, as fields are fixed unless declared with "
+        "dynax.trainable, or equinox.field(static=True) for hashable compile-time "
+        "constants",
+    )
+    metadata = dict(kwargs.pop("metadata", {}))
+    metadata["trainable"] = False
+    return eqx.field(metadata=metadata, **kwargs)
+
+
+def _declarations(tree: Any, declaration: Optional[Mapping] = None) -> list:
+    """Return the metadata of the field that declares each leaf, in leaf order.
+
+    A field declares its leaves if it was made by :py:func:`trainable` or
+    :py:func:`static_field`. Leaves of other fields inherit the declaration of the
+    enclosing field, `declaration` at the top.
+    """
+    if isinstance(tree, eqx.Module):
+        out = []
+        # Equinox flattens the fields that are not static in this order.
+        for f in dataclasses.fields(tree):
+            if f.metadata.get("static", False):
+                continue
+            own = f.metadata if "trainable" in f.metadata else declaration
+            out += _declarations(tree.__dict__.get(f.name), own)
+        return out
+    is_module = lambda x: isinstance(x, eqx.Module)
+    out = []
+    for leaf in jtu.tree_leaves(tree, is_leaf=is_module):
+        out += _declarations(leaf, declaration) if is_module(leaf) else [declaration]
+    return out
+
+
+def _trainable(tree: Any) -> list[Optional[Mapping]]:
+    """For each leaf, the metadata of the field declaring it trainable, or `None`."""
+    leaves = jtu.tree_leaves(tree)
+    declarations = _declarations(tree)
+    if len(declarations) != len(leaves):
+        raise ValueError("Can't match the leaves of the model to its fields.")
+    return [
+        d if d is not None and d["trainable"] and eqx.is_inexact_array(x) else None
+        for x, d in zip(leaves, declarations, strict=True)
+    ]
+
+
+def partition(tree: T) -> tuple[T, T]:
+    """Split a model into its trainable parameters and the rest.
+
+    The trainable parameters are the floating-point arrays in fields declared with
+    :py:func:`trainable`, and in the fields of modules inside such a field that aren't
+    declared themselves. For example, all weights of an
+    `mlp: equinox.nn.MLP = dynax.trainable()` are trainable.
+
+    Differentiate with respect to the parameters, not the whole model, which also holds
+    fixed arrays such as the initial state::
+
+        params, rest = dynax.partition(model)
+        grads = jax.grad(lambda p: loss(equinox.combine(p, rest)))(params)
+
+    Returns:
+        Two pytrees like `tree`, as returned by :py:func:`equinox.partition`.
+
+    """
+    spec = [d is not None for d in _trainable(tree)]
+    return eqx.partition(tree, jtu.tree_unflatten(jtu.tree_structure(tree), spec))
 
 
 class AbstractSystem(eqx.Module):
@@ -126,16 +207,19 @@ class AbstractSystem(eqx.Module):
     :py:class:`dynax.evolution.Map`, :py:class:`dynax.linearize.input_output_linearize`,
     or :py:class:`dynax.linearize.discrete_input_output_linearize`.
 
-    Subclasses must set values for the `n_inputs`, and `initial_state` attributes
-    and implement the `vector_field` method. The `output` method describes the
-    measurement equations. By default, the full state vector is returned as output.
+    Subclasses must set the `n_inputs` and `initial_state` attributes, as
+    :py:class:`typing.ClassVar` if they are the same for all instances or as fields
+    otherwise, and
+    implement the `vector_field` method. The `output` method describes the measurement
+    equations. By default, the full state vector is returned as output. Trainable
+    parameters are declared with :py:func:`trainable`.
 
     Example::
 
         class IntegratorAndGain(AbstractSystem):
-            n_states = 1
-            n_inputs = "scalar"
-            gain: float
+            gain: float = trainable()
+            initial_state: ClassVar[np.ndarray] = np.array(0.0)
+            n_inputs: ClassVar[str] = "scalar"
 
             def vector_field(self, x, u, t):
                 dx = u
@@ -247,7 +331,7 @@ class AbstractSystem(eqx.Module):
         if t0 is None:
             t0 = 0.0
         A, B, C, D = _linearize(self.vector_field, self.output, x0, u0, t0)
-        return LinearSystem(A, B, C, D)  # type: ignore[call-arg]
+        return LinearSystem(A, B, C, D)
 
     def pretty(self) -> str:
         """Return a pretty formatted string representation.
@@ -321,43 +405,46 @@ class LinearSystem(AbstractControlAffine):
 
     Args:
         A, B, C, D: System matrices of appropriate shape.
+        initial_state: Initial state. Defaults to zeros.
 
     """
 
-    A: Array = field()
+    A: Array = trainable()
     """State matrix."""
-    B: Array = field()
+    B: Array = trainable()
     """Input matrix."""
-    C: Array = field()
+    C: Array = trainable()
     """Output matrix."""
-    D: Array = field()
+    D: Array = trainable()
     """Feedthrough matrix."""
 
-    initial_state: Array | np.ndarray = static_field(default=None)
-    n_inputs: int | Literal["scalar"] = static_field(init=False, default=None)
+    initial_state: Array | np.ndarray
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
 
-    def __post_init__(self):
-        # Without this context manager, `initial_state` will leak later
-        with jax.ensure_compile_time_eval():
-            if self.initial_state is None:
-                # Static, i.e. not a parameter
-                self.initial_state = (
-                    np.array(0.0) if self.A.ndim == 0 else np.zeros(self.A.shape[0])
-                )
-            if self.initial_state.ndim == 0:
-                if self.B.ndim == 0:
-                    self.n_inputs = "scalar"
-                elif self.B.ndim == 1:
-                    self.n_inputs = self.B.size
-                else:
-                    raise ValueError("Dimension mismatch.")
-            else:
-                if self.B.ndim == 1:
-                    self.n_inputs = "scalar"
-                elif self.B.ndim == 2:
-                    self.n_inputs = self.B.shape[1]
-                else:
-                    raise ValueError("Dimension mismatch.")
+    def __init__(
+        self,
+        A: ArrayLike,
+        B: ArrayLike,
+        C: ArrayLike,
+        D: ArrayLike,
+        initial_state: Optional[ArrayLike] = None,
+    ):
+        # Equinox converts the matrices after `__init__`, so they may be lists here.
+        self.A, self.B, self.C, self.D = A, B, C, D  # type: ignore[assignment]
+        if initial_state is None:
+            initial_state = np.zeros(np.shape(A)[:1])
+        self.initial_state = (
+            initial_state
+            if isinstance(initial_state, jax.Array)
+            else np.asarray(initial_state)
+        )
+        state_ndim, input_ndim = np.ndim(self.initial_state), np.ndim(B)
+        if input_ndim == state_ndim:
+            self.n_inputs = "scalar"
+        elif input_ndim == state_ndim + 1:
+            self.n_inputs = np.shape(B)[-1]
+        else:
+            raise ValueError("Dimension mismatch.")
 
     def f(self, x: Array) -> Array:
         return self.A.dot(x)
@@ -418,8 +505,8 @@ class SeriesSystem(AbstractSystem, _CoupledSystemMixin):
 
     """
 
-    initial_state: Array = static_field(init=False)
-    n_inputs: int | Literal["scalar"] = static_field(init=False)
+    initial_state: Array
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
 
     def __init__(self, sys1: AbstractSystem, sys2: AbstractSystem):
         self._sys1 = sys1
@@ -473,8 +560,8 @@ class FeedbackSystem(AbstractSystem, _CoupledSystemMixin):
 
     """
 
-    initial_state: Array = static_field(init=False)
-    n_inputs: int | Literal["scalar"] = static_field(init=False)
+    initial_state: Array
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
 
     def __init__(self, sys1: AbstractSystem, sys2: AbstractSystem):
         self._sys1 = sys1
@@ -532,8 +619,8 @@ class StaticStateFeedbackSystem(AbstractSystem):
 
     _sys: AbstractSystem
     _v: Callable[[Array], Array]
-    initial_state: Array = static_field(init=False)
-    n_inputs: int | Literal["scalar"] = static_field(init=False)
+    initial_state: Array
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
 
     def __init__(self, sys: AbstractSystem, v: Callable[[Array], Array]):
         self._sys = sys
@@ -584,8 +671,8 @@ class DynamicStateFeedbackSystem(AbstractSystem, _CoupledSystemMixin):
     """
 
     _v: Callable[[Array, Array, Array | float], Array]
-    initial_state: Array = static_field(init=False)
-    n_inputs: int | Literal["scalar"] = static_field(init=False)
+    initial_state: Array
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
 
     def __init__(
         self,

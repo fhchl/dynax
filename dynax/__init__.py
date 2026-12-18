@@ -28,9 +28,11 @@ from .system import (
     field as field,
     LinearSystem as LinearSystem,
     non_negative_field as non_negative_field,
+    partition as partition,
     SeriesSystem as SeriesSystem,
     static_field as static_field,
     StaticStateFeedbackSystem as StaticStateFeedbackSystem,
+    trainable as trainable,
 )
 from .util import pretty as pretty
 

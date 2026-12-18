@@ -4,6 +4,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import Literal, Optional, Sequence
 
+import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -17,7 +18,6 @@ from .system import (
     AbstractSystem,
     DynamicStateFeedbackSystem,
     LinearSystem,
-    static_field,
 )
 from .util import dim2shape
 
@@ -402,8 +402,8 @@ class DiscreteLinearizingSystem(AbstractSystem, _CoupledSystemMixin):
     """
 
     _v: Callable
-    initial_state: Array = static_field(init=False)
-    n_inputs: int | Literal["scalar"] = static_field(init=False)
+    initial_state: Array
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
 
     def __init__(
         self,

@@ -1,3 +1,6 @@
+from typing import ClassVar
+
+import equinox as eqx
 import jax.numpy as jnp
 import numpy as np
 
@@ -5,10 +8,7 @@ from .custom_types import Array, FloatScalarLike, Scalar
 from .system import (
     AbstractControlAffine,
     AbstractSystem,
-    boxed_field,
-    field,
-    non_negative_field,
-    static_field,
+    trainable,
 )
 
 
@@ -20,16 +20,17 @@ class SpringMassDamper(AbstractSystem):
 
     """
 
-    # Define the system parameters as data fields.
-    m: float = field()
+    # Declare the trainable parameters with `trainable`.
+    m: float = trainable()
     """Mass."""
-    r: float = field()
+    r: float = trainable()
     """Linear drag."""
-    k: float = field()
+    k: float = trainable()
     """Stiffness."""
 
-    initial_state: np.ndarray = static_field(default_factory=lambda: np.zeros(2))
-    n_inputs: str = "scalar"
+    # Fields declared otherwise, like the initial state, are fixed during fits.
+    initial_state: np.ndarray = eqx.field(default_factory=lambda: np.zeros(2))
+    n_inputs: ClassVar[str] = "scalar"
 
     # Define the vector field of the system by implementing the `vector_field` method.
     def vector_field(
@@ -65,23 +66,22 @@ class NonlinearDrag(AbstractControlAffine):
 
     """
 
-    r: float = field()
+    r: float = trainable()
     """Linear drag."""
-    r2: float = field()
+    r2: float = trainable()
     """Nonlinear drag."""
-    k: float = field()
+    k: float = trainable()
     """Stiffness."""
-    m: float = field()
+    m: float = trainable()
     """Mass."""
 
-    # We can define additional dataclass fields that do not represent trainable
-    # model parameters using the `static_field` function. This function tells JAX that
-    # the field is a constant and should not be differentiated by.
-    outputs: tuple[int, ...] = static_field(default=(0,))
+    # Values such as indices that must be known at compile time, e.g. because they
+    # determine shapes, are declared static. They must be hashable.
+    outputs: tuple[int, ...] = eqx.field(static=True, default=(0,))
     """Indeces of state vectors that are outputs. Defaults to `[0]`."""
 
-    initial_state: np.ndarray = static_field(default_factory=lambda: np.zeros(2))
-    n_inputs: str = "scalar"
+    initial_state: np.ndarray = eqx.field(default_factory=lambda: np.zeros(2))
+    n_inputs: ClassVar[str] = "scalar"
 
     def f(self, x: Array) -> Array:
         """Constant-input part of the vector field.
@@ -123,8 +123,8 @@ class Sastry9_9(AbstractControlAffine):
 
     """
 
-    initial_state: np.ndarray = static_field(default_factory=lambda: np.zeros(3))
-    n_inputs: str = "scalar"
+    initial_state: np.ndarray = eqx.field(default_factory=lambda: np.zeros(3))
+    n_inputs: ClassVar[str] = "scalar"
 
     def f(self, x: Array) -> Array:
         return jnp.array([0.0, x[0] + x[1] ** 2, x[0] - x[1]])
@@ -150,21 +150,21 @@ class TwoLinkArm(AbstractControlAffine):
 
     """
 
-    m1: float = field(default=1.0)
+    m1: float = trainable(default=1.0)
     """Mass at the end of link 1."""
-    m2: float = field(default=1.0)
+    m2: float = trainable(default=1.0)
     """Mass at the end of link 2."""
-    l1: float = field(default=1.0)
+    l1: float = trainable(default=1.0)
     """Length of link 1."""
-    l2: float = field(default=1.0)
+    l2: float = trainable(default=1.0)
     """Length of link 2."""
-    b: float = field(default=0.5)
+    b: float = trainable(default=0.5)
     """Joint friction."""
-    gravity: float = field(default=9.81)
+    gravity: float = trainable(default=9.81)
     """Gravitational acceleration."""
 
-    initial_state: np.ndarray = static_field(default_factory=lambda: np.zeros(4))
-    n_inputs: int = 2
+    initial_state: np.ndarray = eqx.field(default_factory=lambda: np.zeros(4))
+    n_inputs: ClassVar[int] = 2
 
     def _mass_matrix(self, q: Array) -> Array:
         c2 = jnp.cos(q[1])
@@ -219,11 +219,11 @@ class Unicycle(AbstractControlAffine):
 
     """
 
-    offset: float = field(default=0.5)
+    offset: float = trainable(default=0.5)
     """Distance :math:`d` of the observed point ahead of the wheel axle."""
 
-    initial_state: np.ndarray = static_field(default_factory=lambda: np.zeros(3))
-    n_inputs: int = 2
+    initial_state: np.ndarray = eqx.field(default_factory=lambda: np.zeros(3))
+    n_inputs: ClassVar[int] = 2
 
     def f(self, x: Array) -> Array:
         return jnp.zeros(3)
@@ -250,17 +250,16 @@ class LotkaVolterra(AbstractSystem):
 
     """
 
-    # The values of parameters can be constrained by initializing them with the
-    # `non_negative_field` and `boxed_field` functions
-    alpha: float = boxed_field(0.0, jnp.inf, default=0.0)
-    beta: float = boxed_field(0.0, jnp.inf, default=0.0)
-    gamma: float = boxed_field(0.0, jnp.inf, default=0.0)
-    delta: float = non_negative_field(default=0.0)  # same as boxed_field(0, jnp.inf)
+    # Trainable parameters can be bounded with the `lower` and `upper` arguments.
+    alpha: float = trainable(lower=0.0, upper=jnp.inf, default=0.0)
+    beta: float = trainable(lower=0.0, upper=jnp.inf, default=0.0)
+    gamma: float = trainable(lower=0.0, upper=jnp.inf, default=0.0)
+    delta: float = trainable(lower=0.0, default=0.0)  # the upper bound defaults to inf
 
-    initial_state: np.ndarray = static_field(default_factory=lambda: np.ones(2) * 0.5)
+    initial_state: np.ndarray = eqx.field(default_factory=lambda: np.ones(2) * 0.5)
 
     # Systems without inputs should set n_inputs to zero.
-    n_inputs: int = 0
+    n_inputs: ClassVar[int] = 0
 
     def vector_field(
         self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
@@ -273,16 +272,13 @@ class LotkaVolterra(AbstractSystem):
 
 # We can also subclass already defined systems to further change their behaviour.
 class LotkaVolterraWithTrainableInitialState(LotkaVolterra):
-    # We can release parameter constraints with `field`. This will remove
-    # the metadata on the corresponding field, indcating that this parameter is
-    # unconstrained.
-    alpha: float = field(default=1.0)
+    # Redeclaring a field replaces its declaration, here with an unbounded one.
+    alpha: float = trainable(default=1.0)
 
-    # In constrast, the following line will not change the constraint on the parameter,
-    # only its default value. The metadata of the field is unchanged.
+    # In contrast, the following line only changes the default value of the parameter.
+    # It stays trainable and bounded.
     beta = 1.0
 
-    # Here we redeclare the initial_state field to be trainable. When default values
-    # with the field functions are set to mutable values (which includes
-    # jax.Array), one must use the `default_factory` argument.
-    initial_state: Array = field(default_factory=lambda: jnp.ones(2) * 0.5)
+    # Here we redeclare the initial_state field to be trainable. Mutable default
+    # values, which include arrays, must be given with the `default_factory` argument.
+    initial_state: Array = trainable(default_factory=lambda: jnp.ones(2) * 0.5)
