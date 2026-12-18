@@ -208,8 +208,11 @@ def _least_squares(
     args = (fun_, reg_term, norm, np.asarray(mse_scaling))
     # Put the data on the device once, not in every evaluation. Going through NumPy
     # uncommits arrays from their device, see `_jacfwd`.
+    is_numeric = lambda x: (
+        eqx.is_array(x) and not jnp.issubdtype(x.dtype, jax.dtypes.prng_key)
+    )
     args = jtu.tree_map(
-        lambda x: jnp.asarray(np.asarray(x)) if eqx.is_array(x) else x, args
+        lambda x: jnp.asarray(np.asarray(x)) if is_numeric(x) else x, args
     )
     # The Jacobian is much more expensive than the residuals and only needed for
     # accepted steps, so don't compute it together with the residuals.

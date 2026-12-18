@@ -582,6 +582,22 @@ def test_fit_without_trainable_parameters_raises():
         fit_least_squares(Flow(Plain(jnp.array(1.0))), t, jnp.ones((10, 1)))
 
 
+def test_fit_with_prng_key_in_model():
+    class Noisy(AbstractSystem):
+        a: Array = trainable()
+        key: Array = eqx.field(default_factory=lambda: jax.random.key(0))
+        initial_state: Array = eqx.field(default_factory=lambda: jnp.ones(1))
+        n_inputs = 0
+
+        def vector_field(self, x, u=None, t=None):
+            return -self.a * x
+
+    t = jnp.linspace(0, 1, 20)
+    _, y = Flow(Noisy(jnp.array(2.0)))(t)
+    res = fit_least_squares(Flow(Noisy(jnp.array(1.0))), t, y)
+    npt.assert_allclose(res.x, [2.0], rtol=1e-4)
+
+
 def test_bounds_of_nested_parameters():
     class Gain(eqx.Module):
         free: Array = trainable()

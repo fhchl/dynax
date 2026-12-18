@@ -82,7 +82,9 @@ def trainable(lower: float = -np.inf, upper: float = np.inf, **kwargs: Any) -> A
 
 def _warn_deprecated(old: str, new: str) -> None:
     warnings.warn(
-        f"dynax.{old} is deprecated, use {new} instead.",
+        f"dynax.{old} is deprecated, use {new} instead. Note that arrays, including "
+        "those of modules such as equinox.nn.MLP, are only trained if their field is "
+        "declared with dynax.trainable.",
         DeprecationWarning,
         stacklevel=3,
     )
@@ -419,7 +421,7 @@ class LinearSystem(AbstractControlAffine):
     """Feedthrough matrix."""
 
     initial_state: Array | np.ndarray
-    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True, init=False)
 
     def __init__(
         self,
@@ -506,7 +508,7 @@ class SeriesSystem(AbstractSystem, _CoupledSystemMixin):
     """
 
     initial_state: Array
-    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True, init=False)
 
     def __init__(self, sys1: AbstractSystem, sys2: AbstractSystem):
         self._sys1 = sys1
@@ -561,7 +563,7 @@ class FeedbackSystem(AbstractSystem, _CoupledSystemMixin):
     """
 
     initial_state: Array
-    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True, init=False)
 
     def __init__(self, sys1: AbstractSystem, sys2: AbstractSystem):
         self._sys1 = sys1
@@ -620,7 +622,7 @@ class StaticStateFeedbackSystem(AbstractSystem):
     _sys: AbstractSystem
     _v: Callable[[Array], Array]
     initial_state: Array
-    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True, init=False)
 
     def __init__(self, sys: AbstractSystem, v: Callable[[Array], Array]):
         self._sys = sys
@@ -672,7 +674,7 @@ class DynamicStateFeedbackSystem(AbstractSystem, _CoupledSystemMixin):
 
     _v: Callable[[Array, Array, Array | float], Array]
     initial_state: Array
-    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True, init=False)
 
     def __init__(
         self,

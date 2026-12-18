@@ -403,7 +403,7 @@ class DiscreteLinearizingSystem(AbstractSystem, _CoupledSystemMixin):
 
     _v: Callable
     initial_state: Array
-    n_inputs: int | Literal["scalar"] = eqx.field(static=True)
+    n_inputs: int | Literal["scalar"] = eqx.field(static=True, init=False)
 
     def __init__(
         self,

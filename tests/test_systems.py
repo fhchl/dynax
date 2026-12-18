@@ -119,6 +119,9 @@ def test_linear_system_defaults():
     assert sys.n_inputs == 2
     with pytest.raises(ValueError, match="Dimension mismatch"):
         LinearSystem(jnp.eye(2), jnp.ones((2, 1, 1)), jnp.ones((1, 2)), jnp.zeros(1))
+    sys = dataclasses.replace(sys, A=-1.0)
+    npt.assert_array_equal(sys.A, -1.0)
+    assert sys.n_inputs == 2
 
 
 def test_series():
