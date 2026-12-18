@@ -28,6 +28,14 @@ See the notebook :doc:`fit_nonlinear_ode`.
     fit_nonlinear_ode
 
 
+.. _example-fit-observer:
+
+Avoid local minima with an observer
+-----------------------------------
+
+.. literalinclude:: ../../examples/fit_observer.py
+
+
 .. _example-fit-multiple-shooting:
 
 Fit a system with multiple shooting

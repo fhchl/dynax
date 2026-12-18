@@ -7,6 +7,7 @@ Trainable parameters, and their bounds, are declared with
 from __future__ import annotations  # delayed evaluation of annotations
 
 import warnings
+from collections.abc import Sequence
 from typing import Any, Callable, cast, Literal, Optional
 
 import diffrax as dfx
@@ -23,9 +24,9 @@ from scipy.optimize import least_squares, OptimizeResult
 from scipy.optimize._lsq.least_squares import construct_loss_function
 
 from .custom_types import Array, ArrayLike
-from .evolution import AbstractEvolution, Flow
+from .evolution import AbstractEvolution, Flow, Map
 from .system import _trainable, AbstractSystem, partition
-from .util import broadcast_right, mse, nmse, nrmse
+from .util import broadcast_right, dim2shape, mse, nmse, nrmse
 
 
 def _key_paths(tree: Any, root: str = "tree") -> list[str]:
@@ -196,7 +197,8 @@ def _least_squares(
         raise ValueError(
             "Residuals are not finite for the initial parameters. Check the data and "
             "weights for non-finite values and zeros. Otherwise, the model may diverge "
-            "or the solver may fail, e.g. by reaching max_steps."
+            "or the solver may fail, e.g. by reaching max_steps or because observer "
+            "gains are too large for the step size."
         ) from e
 
     if x_scale:
@@ -281,6 +283,72 @@ def ravel_and_bounds(pytree):
     return params_flat, bounds, unravel
 
 
+class _ObservedSystem(AbstractSystem):
+    """System with a Luenberger observer.
+
+    In continuous time, `x' = f(x, u, t) + L (y - h(x, u, t))`. In discrete time, the
+    state is corrected before each step, `x[k+1] = f(x[k] + L e[k], u[k], t[k])` with
+    `e[k] = y[k] - h(x[k], u[k], t[k])`. Either way, the output `h(x, u, t)` of a state
+    never depends on the measurement at the same time.
+
+    The input is the concatenation of the flattened inputs `u` and measured outputs `y`.
+    """
+
+    system: AbstractSystem
+    gain: np.ndarray
+    discrete: bool = eqx.field(static=True, default=False)
+
+    # Delegate, so that the trainable parameters are exactly those of `system`.
+    @property
+    def initial_state(self):
+        return self.system.initial_state
+
+    @property
+    def n_inputs(self):
+        return self._size_u + self.gain.shape[1]
+
+    @property
+    def _size_u(self) -> int:
+        return int(np.prod(dim2shape(self.system.n_inputs)))
+
+    def _split(self, uy: Array) -> tuple[Array, Array]:
+        u, y = uy[: self._size_u], uy[self._size_u :]
+        return u.reshape(dim2shape(self.system.n_inputs)), y
+
+    def vector_field(self, x, u=None, t=None):
+        assert u is not None
+        u, y = self._split(u)
+        error = y - self.system.output(x, u, t).reshape(-1)
+        correction = (self.gain @ error).reshape(jnp.shape(x))
+        if self.discrete:
+            return self.system.vector_field(x + correction, u, t)
+        return self.system.vector_field(x, u, t) + correction
+
+    def output(self, x, u=None, t=None):
+        assert u is not None
+        u, _ = self._split(u)
+        return self.system.output(x, u, t)
+
+
+def _observer_gain(system: AbstractSystem, gain: ArrayLike, t0: Array) -> np.ndarray:
+    """Return observer gain as a matrix of shape (n_states, n_outputs)."""
+    x0 = jnp.asarray(system.initial_state, dtype=float)
+    u0 = jnp.zeros(dim2shape(system.n_inputs))
+    C = np.asarray(jax.jacfwd(system.output)(x0, u0, t0)).reshape(-1, x0.size)
+    gain = np.asarray(gain, dtype=float)
+    if gain.ndim == 0:
+        # Correct all outputs by the same amount, whatever their units.
+        scale = np.linalg.norm(C, axis=1, keepdims=True)
+        scale = np.where(scale > 0, scale, 1)
+        return gain * np.linalg.pinv(C / scale, rcond=1e-10) / scale.T
+    if gain.shape != C.T.shape:
+        raise ValueError(
+            f"Observer gains must be scalars or have shape {C.T.shape}, but got shape "
+            f"{gain.shape}."
+        )
+    return gain
+
+
 def fit_least_squares(
     model: AbstractEvolution,
     t: ArrayLike,
@@ -292,11 +360,16 @@ def fit_least_squares(
     reg_val: float = 0,
     reg_bias: Optional[Literal["initial"]] = None,
     verbose_mse: bool = True,
+    observer_gains: Sequence[ArrayLike] = (),
     **kwargs,
 ) -> OptimizeResult:
     """Fit evolution model with regularized, box-constrained nonlinear least-squares.
 
     For an example, see :ref:`example-fit-ode`.
+
+    If the fit gets stuck in local minima, e.g. because the system oscillates or is
+    unstable, try `observer_gains`, see :ref:`example-fit-observer`, or
+    :py:func:`fit_multiple_shooting`.
 
     The columns of the Jacobian are computed in parallel on all JAX devices. On CPU,
     JAX uses a single device by default; to use e.g. 4 cores, set the environment
@@ -322,7 +395,27 @@ def fit_least_squares(
             `initial`, uses the initial parameters.
         verbose_mse: Whether the cost is scaled to the mean-squared error during logging
             with `verbose=2`.
-        kwargs: Optional parameters for :py:func:`scipy.optimize.least_squares`.
+        observer_gains: Improve the initial parameters by first fitting the model
+            with an observer, once for each of the given gains :math:`L`. For a
+            :py:class:`~dynax.Flow`, the vector field becomes
+            :math:`f(x, u, t) + L (y - h(x, u, t))`. For a :py:class:`~dynax.Map`, the
+            state is corrected before each step, :math:`x_{k+1} = f(x_k + L e_k, u_k,
+            t_k)` with :math:`e_k = y_k - h(x_k, u_k, t_k)`. The observer keeps the
+            simulation close to the measured outputs, which removes many local minima.
+            Use one or a few decreasing gains. The last fit is always without an
+            observer, so the result is a minimum of the same cost as otherwise. A gain
+            is either a matrix of shape `(n_states, n_outputs)` or a scalar. For a
+            `Flow`, a scalar is the rate in units of one over time with which errors of
+            the outputs decay. It should be large compared to the rates at which the
+            simulation diverges from the data, but small compared to the sampling
+            rate. For a `Map`, a scalar is the fraction of the errors of the outputs
+            that is corrected in each step, between 0 and 1. Scalars need outputs that
+            depend on the states to first order at the initial state.
+            This is the prediction error method (L. Ljung, System Identification,
+            2nd ed., 1999), also known as synchronization-based parameter estimation
+            (U. Parlitz, L. Junge and L. Kocarev, Phys. Rev. E 54, 6253, 1996).
+        kwargs: Optional parameters for :py:func:`scipy.optimize.least_squares`. Also
+            used for the fits with an observer.
 
     Returns:
         A Result object with the following additional attributes.
@@ -382,25 +475,52 @@ def fit_least_squares(
     # the optimizer retries with a smaller step. MINPACK can't do that.
     throw = kwargs.get("method") == "lm"
 
-    def residual_term(params_flat):
-        model = unravel(params_flat)
-        simulate = lambda t, u: _simulate(model, t, u, throw=throw)
-        if batched:
-            # this can use pmap, if batch size is smaller than CPU cores
-            simulate = jax.vmap(simulate)
-        _, pred_y = simulate(t, uin)
-        _check_output_shape(y, pred_y)
-        res = (y - pred_y) * weight
-        return res.reshape(-1)
+    def fit(model, uin, init_params):
+        unravel_model = ravel_and_bounds(model)[2]
 
-    res = _least_squares(
-        residual_term,
-        init_params,
-        bounds,
-        reg_term=reg_term,
-        verbose_mse=verbose_mse,
-        **kwargs,
-    )
+        def residual_term(params_flat):
+            model = unravel_model(params_flat)
+            simulate = lambda t, u: _simulate(model, t, u, throw=throw)
+            if batched:
+                # this can use pmap, if batch size is smaller than CPU cores
+                simulate = jax.vmap(simulate)
+            _, pred_y = simulate(t, uin)
+            _check_output_shape(y, pred_y)
+            res = (y - pred_y) * weight
+            return res.reshape(-1)
+
+        return _least_squares(
+            residual_term,
+            init_params,
+            bounds,
+            reg_term=reg_term,
+            verbose_mse=verbose_mse,
+            **kwargs,
+        )
+
+    if len(observer_gains) > 0:
+        if not isinstance(model, (Flow, Map)):
+            raise ValueError("observer_gains requires a model of type Flow or Map.")
+        # The observer needs the measured outputs as additional inputs.
+        time_shape = t.shape
+        uy = y.reshape(time_shape + (-1,))
+        if u is not None:
+            uy = jnp.concatenate((jnp.asarray(u).reshape(time_shape + (-1,)), uy), -1)
+        uyin = calc_coeffs(t, uy) if isinstance(model, Flow) else uy
+        for gain in observer_gains:
+            system = unravel(np.asarray(init_params)).system
+            gain = _observer_gain(system, gain, t.reshape(-1)[0])
+            observer = eqx.tree_at(
+                lambda m: m.system,
+                model,
+                _ObservedSystem(  # type: ignore[call-arg]
+                    system, gain, discrete=isinstance(model, Map)
+                ),
+            )
+            # Round-off in the scaling of the parameters can violate the bounds.
+            init_params = np.clip(fit(observer, uyin, init_params).x, *bounds)
+
+    res = fit(model, uin, init_params)
 
     res.result = unravel(res.x)
     res.pcov = _compute_covariance(

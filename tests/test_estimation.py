@@ -26,6 +26,8 @@ from dynax.estimation import (
     _compute_covariance,
     _least_squares,
     _nonzero_std,
+    _ObservedSystem,
+    _observer_gain,
     estimate_spectra,
     ravel_and_bounds,
 )
@@ -907,3 +909,168 @@ def test_fit_multiple_shooting_raises_on_invalid_state_scale(state_scale):
     _, y = model(t)
     with pytest.raises(ValueError, match="state_scale|broadcast"):
         fit_multiple_shooting(model, t, y, num_shots=2, state_scale=state_scale)
+
+
+@pytest.mark.parametrize("gain", [1.0, np.eye(2)])
+def test_observer_avoids_local_minimum(gain):
+    t = jnp.linspace(0, 100, 1001)
+    params = np.array([0.1, 0.2, 0.3, 0.4])
+    make_model = lambda p: Flow(
+        LotkaVolterra(alpha=p[0], beta=p[1], gamma=p[2], delta=p[3])
+    )
+    _, y = make_model(params)(t)
+    noise = np.random.default_rng(0).normal(size=y.shape)
+    y = y + 0.1 * np.std(y, axis=0) * noise
+    init_model = make_model([0.5, 0.5, 0.5, 0.5])
+    res = fit_least_squares(init_model, t, y)
+    assert res.nrmse.max() > 0.3
+    res = fit_least_squares(init_model, t, y, observer_gains=[gain, 0.1 * gain])
+    npt.assert_allclose(res.x, params, rtol=1e-2)
+    # The result is a minimum of the cost without an observer.
+    res_ref = fit_least_squares(make_model(params), t, y)
+    npt.assert_allclose(res.x, res_ref.x, rtol=1e-4)
+    npt.assert_allclose(res.pcov, res_ref.pcov, rtol=1e-2)
+    assert res.key_paths == res_ref.key_paths
+
+
+@pytest.mark.parametrize("batched", [True, False])
+@pytest.mark.parametrize("outputs", [(0,), (0, 1)])
+def test_observer_with_input_and_free_initial_state(outputs, batched):
+    class NonlinearDragWithInitialState(NonlinearDrag):
+        initial_state: Array = trainable(default_factory=lambda: jnp.zeros(2))
+
+    make_model = lambda *args: Flow(
+        NonlinearDragWithInitialState(*args[:4], outputs, jnp.array(args[4]))
+    )
+    t = jnp.linspace(0, 5, 200)
+    us = jnp.stack((jnp.sin(3 * t), jnp.sin(5 * t) + 1))
+    ts = jnp.stack((t, t))
+    true_model = make_model(1.0, 0.2, 4.0, 1.0, [0.5, 1.0])
+    init_model = make_model(0.5, 0.5, 2.0, 2.0, [0.1, 0.1])
+    if batched:
+        _, y = jax.vmap(true_model)(ts, us)
+        data = (ts, y, us)
+    else:
+        _, y = true_model(t, us[0])
+        data = (t, y, us[0])
+    res = fit_least_squares(init_model, *data, batched=batched, observer_gains=[5.0])
+    assert type(res.result.system) is NonlinearDragWithInitialState
+    expected = ravel_and_bounds(true_model)[0]
+    npt.assert_allclose(res.x, expected, rtol=1e-3)
+
+
+def test_scalar_observer_gain_is_independent_of_units():
+    class Scaled(AbstractSystem):
+        scale: np.ndarray
+        initial_state: Array = eqx.field(default_factory=lambda: np.ones(3))
+        n_inputs = 0
+
+        def vector_field(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            return -x
+
+        def output(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            return self.scale * x[:2]
+
+    scale = np.array([1e-6, 1e3])
+    gain = _observer_gain(Scaled(scale), 2.0, jnp.array(0.0))  # type: ignore[call-arg]
+    C = np.eye(2, 3) * scale[:, None]
+    npt.assert_allclose(gain @ C, np.diag([2.0, 2.0, 0.0]), atol=1e-12)
+
+
+def test_observer_raises_on_invalid_arguments():
+    t = jnp.linspace(0, 1, 20)
+    model = Flow(SpringMassDamper(1.0, 2.0, 3.0))
+    u = jnp.sin(t)
+    _, y = model(t, u)
+    with pytest.raises(ValueError, match="shape"):
+        fit_least_squares(model, t, y, u, observer_gains=[np.ones((2, 1))])
+
+
+class DiscreteLotkaVolterra(AbstractSystem):
+    """Lotka-Volterra model discretized with the Euler method."""
+
+    alpha: Array = trainable(lower=0.0)
+    beta: Array = trainable(lower=0.0)
+    gamma: Array = trainable(lower=0.0)
+    delta: Array = trainable(lower=0.0)
+    initial_state: np.ndarray = eqx.field(default_factory=lambda: np.ones(2) * 0.5)
+    n_inputs = 0
+
+    def vector_field(
+        self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+    ) -> Array:
+        a, b = x
+        dt = 0.1
+        return jnp.array(
+            [
+                a + dt * (self.alpha * a - self.beta * a * b),
+                b + dt * (self.delta * a * b - self.gamma * b),
+            ]
+        )
+
+
+@pytest.mark.parametrize("gain", [0.5, 0.5 * np.eye(2)])
+def test_map_observer_avoids_local_minimum(gain):
+    t = jnp.arange(1000)
+    params = np.array([0.1, 0.2, 0.3, 0.4])
+    make_model = lambda p: Map(DiscreteLotkaVolterra(*p))
+    _, y = make_model(params)(t)
+    noise = np.random.default_rng(0).normal(size=y.shape)
+    y = y + 0.1 * np.std(y, axis=0) * noise
+    init_model = make_model([0.5, 0.5, 0.5, 0.5])
+    res = fit_least_squares(init_model, t, y)
+    assert res.nrmse.max() > 0.3
+    res = fit_least_squares(init_model, t, y, observer_gains=[gain, 0.1 * gain])
+    npt.assert_allclose(res.x, params, rtol=2e-2)
+    res_ref = fit_least_squares(make_model(params), t, y)
+    npt.assert_allclose(res.x, res_ref.x, rtol=1e-4)
+
+
+def test_map_observer_corrects_state_before_step():
+    system = DiscreteLotkaVolterra(0.1, 0.2, 0.3, 0.4)  # type: ignore[call-arg]
+    observer = _ObservedSystem(system, np.eye(2), discrete=True)  # type: ignore[call-arg]
+    x, y = jnp.array([1.0, 2.0]), jnp.array([3.0, 4.0])
+    # With unit gain and the state as output, the state is replaced by the measurement.
+    npt.assert_allclose(observer.vector_field(x, y), system.vector_field(y))
+    npt.assert_allclose(observer.output(x, y), x)
+
+
+@pytest.mark.parametrize("batched", [True, False])
+def test_map_observer_with_input_and_partial_output(batched):
+    class Linear(AbstractSystem):
+        a: Array = trainable()
+        b: Array = trainable()
+        c: Array = trainable()
+        initial_state: np.ndarray = eqx.field(default_factory=lambda: np.zeros(2))
+        n_inputs = "scalar"
+
+        def vector_field(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            assert u is not None
+            return jnp.array(
+                [self.a * x[0] - 0.3 * x[1] + u, self.b * x[0] + self.c * x[1]]
+            )
+
+        def output(
+            self, x: Array, u: Array | None = None, t: FloatScalarLike | None = None
+        ) -> Array:
+            return x[:1]
+
+    t = jnp.arange(300)
+    us = np.random.default_rng(1).normal(size=(2, 300))
+    true_model = Map(Linear(0.9, 0.2, 0.7))  # type: ignore[call-arg]
+    init_model = Map(Linear(0.5, 0.5, 0.5))  # type: ignore[call-arg]
+    if batched:
+        ts = jnp.stack((t, t))
+        _, y = jax.vmap(true_model)(ts, us)
+        data = (ts, y, us)
+    else:
+        _, y = true_model(t, us[0])
+        data = (t, y, us[0])
+    res = fit_least_squares(init_model, *data, batched=batched, observer_gains=[0.5])
+    npt.assert_allclose(res.x, [0.9, 0.2, 0.7], rtol=1e-4)
